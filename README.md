@@ -4,6 +4,11 @@ API para incluir, alterar e excluir pagamentos, guardando **tudo** o que o clien
 Em vez de sobrescrever um registro, cada operação vira um **evento imutável**. O estado atual,
 o histórico, a "viagem no tempo" e a comparação entre versões são todos derivados desses eventos.
 
+> **Na aplicação real, os dados de pagamento ficam no MySQL e o Event Sourcing vem de outra base, o MongoDB.**
+> Nesta POC só existe o MongoDB. Como as duas bases convivem (MySQL como projeção dos eventos, ou MySQL como
+> fonte com Outbox/CDC alimentando o MongoDB) está explicado na
+> [seção 9 da documentação](docs/event-sourcing.md#9-na-aplicação-real-dados-no-mysql-histórico-no-mongodb).
+
 ## Como rodar
 
 ### Tudo no Docker (recomendado)
@@ -184,7 +189,7 @@ Exemplo de entrada do histórico:
 
 ## Próximos passos para produção
 
-- **Projeção (read model)** para listagem e auditoria. Hoje essas consultas reidratam todos os streams
+- **Projeção (read model)** para listagem e auditoria: na aplicação real, a tabela `payments` do MySQL (veja a seção 9 da documentação). Hoje essas consultas reidratam todos os streams
   do cliente, o que funciona bem até alguns milhares de eventos por cliente.
 - **Outbox** para publicar eventos de integração (ex.: notificar outro sistema sobre uma alteração).
 - **Autenticação**: tirar `performedBy` do token, e não de um header.
