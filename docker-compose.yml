@@ -1,0 +1,48 @@
+# Sobe tudo: docker compose up -d --build
+#   Frontend  http://localhost:5173
+#   API       http://localhost:5097/scalar
+#   MongoDB   mongodb://localhost:17018
+name: poc-eventsourcing
+
+services:
+  mongo:
+    image: mongo:8
+    container_name: payments-mongo
+    ports:
+      - "17018:27017"
+    volumes:
+      - payments-mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: src/Payments.Api/Dockerfile
+    container_name: payments-api
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      MongoDb__ConnectionString: mongodb://mongo:27017
+      MongoDb__Database: payments
+    ports:
+      - "5097:8080"
+    depends_on:
+      mongo:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    build:
+      context: src/Payments.Web
+    container_name: payments-web
+    ports:
+      - "5173:80"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  payments-mongo-data:

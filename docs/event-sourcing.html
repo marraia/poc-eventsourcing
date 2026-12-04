@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Event Sourcing na POC de Pagamentos</title>
+<style>
+  :root {
+    --bg: #fbfaf7; --surface: #ffffff; --surface-2: #f3f1ec; --text: #1f2328; --muted: #5d636b;
+    --border: #e2ded6; --accent: #2f5bd3; --accent-soft: #e8eefc;
+    --ok: #1f7a4d; --ok-soft: #e3f4ea; --warn: #9a6200; --warn-soft: #fbf0d9;
+    --bad: #b3261e; --bad-soft: #fbe4e2; --info: #6b3fb5; --info-soft: #efe8fa;
+    --code-bg: #f5f3ee;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #15171a; --surface: #1d2024; --surface-2: #24282d; --text: #e6e6e3; --muted: #a0a6ad;
+      --border: #33383e; --accent: #8aa8ff; --accent-soft: #1f2a45;
+      --ok: #6fd3a0; --ok-soft: #173326; --warn: #f0c068; --warn-soft: #3a2e14;
+      --bad: #ff8f86; --bad-soft: #3d1c1a; --info: #c3a6ff; --info-soft: #2c2240;
+      --code-bg: #1a1c20;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.65 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  .layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); max-width: 1180px; margin: 0 auto; }
+  nav {
+    position: sticky; top: 0; align-self: start; height: 100vh; overflow-y: auto;
+    padding: 32px 16px 32px 24px; border-right: 1px solid var(--border); font-size: 14px;
+  }
+  nav .brand { font-weight: 700; margin-bottom: 16px; font-size: 15px; }
+  nav ol { list-style: none; padding: 0; margin: 0; counter-reset: s; }
+  nav li { counter-increment: s; }
+  nav a { display: block; padding: 5px 8px; border-radius: 6px; color: var(--muted); text-decoration: none; }
+  nav a::before { content: counter(s) ". "; opacity: .6; }
+  nav a:hover { background: var(--surface-2); color: var(--text); }
+  main { padding: 40px 48px 80px; min-width: 0; }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; }
+    nav { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--border); }
+    main { padding: 24px 20px 60px; }
+  }
+  h1 { font-size: 34px; line-height: 1.2; margin: 0 0 12px; letter-spacing: -.02em; }
+  h2 { font-size: 24px; margin: 56px 0 14px; padding-top: 8px; letter-spacing: -.01em; scroll-margin-top: 16px; }
+  h3 { font-size: 18px; margin: 28px 0 8px; }
+  p { margin: 10px 0; }
+  .lead { font-size: 18px; color: var(--muted); max-width: 760px; }
+  a { color: var(--accent); }
+  code { font: 13.5px/1.5 ui-monospace, "Cascadia Code", Consolas, monospace; background: var(--code-bg);
+         padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border); }
+  pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px;
+        overflow-x: auto; margin: 12px 0; }
+  pre code { background: none; border: 0; padding: 0; font-size: 13px; }
+  .c { color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 14.5px; background: var(--surface);
+          border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { background: var(--surface-2); font-weight: 600; font-size: 13.5px; }
+  tr:last-child td { border-bottom: 0; }
+  .callout { border-left: 4px solid var(--accent); background: var(--accent-soft); padding: 12px 16px;
+             border-radius: 0 10px 10px 0; margin: 16px 0; }
+  .callout.warn { border-color: var(--warn); background: var(--warn-soft); }
+  .callout strong:first-child { display: block; margin-bottom: 2px; }
+  .tag { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px;
+         white-space: nowrap; }
+  .t-reg { background: var(--ok-soft); color: var(--ok); }
+  .t-amd { background: var(--warn-soft); color: var(--warn); }
+  .t-del { background: var(--bad-soft); color: var(--bad); }
+  .t-res { background: var(--info-soft); color: var(--info); }
+
+  /* CRUD vs ES */
+  .versus { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 18px 0; }
+  @media (max-width: 720px) { .versus { grid-template-columns: 1fr; } }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; }
+  .card h4 { margin: 0 0 10px; font-size: 15px; }
+  .row { display: flex; gap: 10px; align-items: baseline; padding: 6px 0; border-bottom: 1px dashed var(--border);
+         font-size: 14px; }
+  .row:last-child { border-bottom: 0; }
+  .row .k { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; color: var(--muted); min-width: 62px; }
+  .gone { text-decoration: line-through; color: var(--muted); }
+  .verdict { margin-top: 10px; font-size: 13.5px; font-weight: 600; }
+  .verdict.bad { color: var(--bad); } .verdict.ok { color: var(--ok); }
+
+  /* Timeline */
+  .timeline { position: relative; margin: 20px 0 8px; padding-left: 28px; }
+  .timeline::before { content: ""; position: absolute; left: 9px; top: 6px; bottom: 6px; width: 2px; background: var(--border); }
+  .ev { position: relative; background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+        padding: 12px 16px; margin-bottom: 14px; }
+  .ev::before { content: ""; position: absolute; left: -25px; top: 16px; width: 12px; height: 12px; border-radius: 50%;
+                background: var(--surface); border: 3px solid var(--accent); }
+  .ev.reg::before { border-color: var(--ok); } .ev.amd::before { border-color: var(--warn); }
+  .ev.del::before { border-color: var(--bad); }
+  .ev-head { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; font-size: 14px; }
+  .ev-head .v { font-weight: 700; }
+  .ev-head .meta { color: var(--muted); font-size: 13px; }
+  .ev-reason { font-size: 13.5px; margin-top: 6px; color: var(--muted); }
+  .ev-reason b { color: var(--text); font-weight: 600; }
+  .state { margin-top: 8px; font-size: 13.5px; }
+  .changes { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .chg { font: 12.5px/1.4 ui-monospace, Consolas, monospace; background: var(--surface-2); border: 1px solid var(--border);
+         border-radius: 6px; padding: 3px 8px; }
+  .chg .from { color: var(--bad); } .chg .to { color: var(--ok); font-weight: 600; }
+
+  /* Steps */
+  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 16px 0; }
+  @media (max-width: 760px) { .steps { grid-template-columns: 1fr; } }
+  .step { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+  .step .n { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%;
+             background: var(--accent); color: var(--bg); font-weight: 700; font-size: 13px; margin-bottom: 6px; }
+  .step h4 { margin: 2px 0 4px; font-size: 15px; }
+  .step p { margin: 0; font-size: 14px; color: var(--muted); }
+
+  /* Flow */
+  .flow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 14px 0; font-size: 14px; }
+  .flow .box { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px; }
+  .flow .box small { display: block; color: var(--muted); font-size: 12px; font-family: ui-monospace, Consolas, monospace; }
+  .flow .arrow { color: var(--muted); }
+  .flow .box.store { border-color: var(--accent); background: var(--accent-soft); }
+
+  .qa td:first-child { font-weight: 600; }
+  footer { margin-top: 64px; color: var(--muted); font-size: 13px; border-top: 1px solid var(--border); padding-top: 16px; }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <div class="brand">Event Sourcing · Pagamentos</div>
+  <ol>
+    <li><a href="#problema">O problema</a></li>
+    <li><a href="#ideia">A ideia</a></li>
+    <li><a href="#eventos">Os eventos</a></li>
+    <li><a href="#mongo">No MongoDB</a></li>
+    <li><a href="#escrita">Escrita</a></li>
+    <li><a href="#leitura">Leitura e diff</a></li>
+    <li><a href="#perguntas">Perguntas do negócio</a></li>
+    <li><a href="#garantias">Garantias</a></li>
+    <li><a href="#limites">Limites e próximos passos</a></li>
+    <li><a href="#codigo">Mapa do código</a></li>
+    <li><a href="#glossario">Glossário</a></li>
+  </ol>
+</nav>
+
+<main>
+  <h1>Event Sourcing na POC de Pagamentos</h1>
+  <p class="lead">Como o projeto guarda tudo o que o cliente fez, e como responde à pergunta principal:
+    <strong>quais alterações e exclusões o cliente fez nos pagamentos dele, quando, por quem e por quê?</strong></p>
+
+  <!-- 1 -->
+  <h2 id="problema">1. O problema</h2>
+  <p>Num modelo tradicional (CRUD), o banco guarda só a <strong>última versão</strong> de cada pagamento.
+     Cada <code>UPDATE</code> apaga o valor anterior e cada <code>DELETE</code> apaga o registro inteiro.</p>
+
+  <div class="versus">
+    <div class="card">
+      <h4>CRUD: o que fica no banco</h4>
+      <div class="row"><span class="k">INSERT</span><span class="gone">R$ 1.500 · 05/11 · Pix</span></div>
+      <div class="row"><span class="k">UPDATE</span><span class="gone">R$ 1.550 · 05/11 · Pix</span></div>
+      <div class="row"><span class="k">UPDATE</span><span class="gone">R$ 1.550 · 07/11 · Transferência</span></div>
+      <div class="row"><span class="k">DELETE</span><span>(nada)</span></div>
+      <div class="verdict bad">Resultado: não há registro, não há histórico, não há motivo.</div>
+    </div>
+    <div class="card">
+      <h4>Event Sourcing: o que fica no banco</h4>
+      <div class="row"><span class="k">v1</span><span><span class="tag t-reg">Registered</span> R$ 1.500 · 05/11 · Pix</span></div>
+      <div class="row"><span class="k">v2</span><span><span class="tag t-amd">Amended</span> R$ 1.550 · "Valor com multa"</span></div>
+      <div class="row"><span class="k">v3</span><span><span class="tag t-amd">Amended</span> 07/11 · Transf. · "Data errada"</span></div>
+      <div class="row"><span class="k">v4</span><span><span class="tag t-del">Deleted</span> "Lançado em duplicidade"</span></div>
+      <div class="verdict ok">Resultado: tudo preservado, com autor, data e motivo.</div>
+    </div>
+  </div>
+
+  <p>As soluções paliativas mais comuns são tabela de log, trigger de auditoria e colunas <code>updated_at</code>/<code>deleted_at</code>.
+     Todas têm o mesmo defeito: <strong>o log é secundário</strong>. Ele pode ficar dessincronizado, alguém pode esquecer de gravá-lo,
+     e ele raramente guarda o <em>motivo</em> da mudança.</p>
+
+  <!-- 2 -->
+  <h2 id="ideia">2. A ideia do Event Sourcing</h2>
+  <div class="callout"><strong>Em vez de guardar o estado, guardamos os fatos que levaram até ele.</strong>
+    O estado atual é calculado aplicando esses fatos em ordem.</div>
+  <p>Pense num <strong>extrato bancário</strong>. O banco não guarda só o saldo: guarda cada lançamento, e o saldo é a soma deles.
+     Ninguém apaga um lançamento errado; faz-se um <em>estorno</em>, que é um novo lançamento.</p>
+  <ul>
+    <li>Cada operação do cliente vira um <strong>evento</strong>, um fato no passado e imutável.</li>
+    <li>Os eventos de um pagamento formam o <strong>stream</strong> dele, numerado por <strong>versão</strong> (1, 2, 3...).</li>
+    <li><strong>Nada é atualizado nem apagado</strong> no banco. Só se acrescentam eventos (<em>append-only</em>).</li>
+  </ul>
+  <p>Assim, <strong>o histórico deixa de ser um log paralelo e passa a ser a própria fonte da verdade</strong>.
+     Se o pagamento existe, a história dele existe.</p>
+  <pre><code>Estado(v) = aplicar(evento 1) → aplicar(evento 2) → ... → aplicar(evento v)</code></pre>
+
+  <!-- 3 -->
+  <h2 id="eventos">3. Os eventos de um pagamento</h2>
+  <p>Ficam em <code>src/Payments.Domain/Payments/Events/PaymentEvents.cs</code>:</p>
+  <table>
+    <tr><th>Evento</th><th>Quando acontece</th><th>O que carrega</th></tr>
+    <tr><td><span class="tag t-reg">PaymentRegistered</span></td><td>o cliente inclui um pagamento</td><td>valor, moeda, data, método, descrição, cliente</td></tr>
+    <tr><td><span class="tag t-amd">PaymentAmended</span></td><td>o cliente altera um pagamento</td><td><strong>os novos valores</strong> + motivo (opcional)</td></tr>
+    <tr><td><span class="tag t-del">PaymentDeleted</span></td><td>o cliente exclui</td><td>motivo (<strong>obrigatório</strong>)</td></tr>
+    <tr><td><span class="tag t-res">PaymentRestored</span></td><td>a exclusão é desfeita</td><td>motivo (opcional)</td></tr>
+  </table>
+<pre><code>public sealed record PaymentAmended(
+    Guid PaymentId, decimal Amount, string Currency, DateOnly PaymentDate,
+    PaymentMethod Method, string? Description, string? Reason) : IDomainEvent;
+
+public sealed record PaymentDeleted(Guid PaymentId, string Reason) : IDomainEvent;</code></pre>
+  <ul>
+    <li><strong>Excluir é um evento, não um <code>DELETE</code>.</strong> O pagamento sai das listagens, mas a história continua lá, e ele pode até ser restaurado.</li>
+    <li>Os nomes descrevem <strong>o que aconteceu no negócio</strong> (<em>Amended</em>, <em>Deleted</em>), não operações de banco (<em>Updated</em>).</li>
+    <li><strong>Quem</strong> e <strong>quando</strong> ficam nos <strong>metadados</strong> do envelope, não no evento.</li>
+  </ul>
+
+  <!-- 4 -->
+  <h2 id="mongo">4. Como um evento fica gravado no MongoDB</h2>
+  <p>Coleção <code>events</code> do banco <code>payments</code>, em <code>mongodb://localhost:17018</code>. Este é um documento real da POC:</p>
+<pre><code>{
+  _id: UUID('01a2426c-a724-...'),          <span class="c">// id do evento</span>
+  streamId: UUID('01a2426c-a1a9-...'),     <span class="c">// id do pagamento</span>
+  streamType: 'payment',
+  version: 3,                               <span class="c">// 3º evento deste pagamento</span>
+  eventType: 'payment-amended',             <span class="c">// nome estável (não é o nome da classe C#)</span>
+  customerId: UUID('11111111-...'),         <span class="c">// permite buscar tudo de um cliente</span>
+  data: {                                   <span class="c">// o fato em si</span>
+    paymentId: UUID('01a2426c-a1a9-...'),
+    amount: Decimal128('1550.00'),
+    currency: 'BRL',
+    paymentDate: '2026-11-07',
+    method: 'BankTransfer',
+    description: 'Aluguel novembro',
+    reason: 'Data errada'
+  },
+  metadata: {                               <span class="c">// auditoria</span>
+    occurredAt: ISODate('2026-12-04T18:59:06.655Z'),
+    performedBy: 'joao',
+    correlationId: '0HNQI72L3VCD9:00000001'
+  }
+}</code></pre>
+  <table>
+    <tr><th>Índice</th><th>Para quê</th></tr>
+    <tr><td><code>ux_stream_version</code> (único) em <code>streamId + version</code></td><td>impede que duas operações gravem a mesma versão (concorrência)</td></tr>
+    <tr><td><code>ix_customer_stream_version</code></td><td>lê rápido todos os eventos de um cliente</td></tr>
+  </table>
+
+  <!-- 5 -->
+  <h2 id="escrita">5. O caminho da escrita: incluir, alterar, excluir</h2>
+  <p>Todo comando segue o mesmo roteiro:</p>
+  <div class="flow">
+    <div class="box store">1. Ler eventos<small>ReadStreamAsync</small></div><span class="arrow">→</span>
+    <div class="box">2. Reconstruir<small>Payment.FromHistory</small></div><span class="arrow">→</span>
+    <div class="box">3. Conferir versão<small>VersionGuard</small></div><span class="arrow">→</span>
+    <div class="box">4. Regra de negócio<small>Amend / Delete</small></div><span class="arrow">→</span>
+    <div class="box">5. Novo evento<small>Raise(...)</small></div><span class="arrow">→</span>
+    <div class="box store">6. Gravar só o novo<small>AppendAsync</small></div>
+  </div>
+<pre><code><span class="c">// AmendPaymentHandler</span>
+var payment = await repository.GetAsync(command.PaymentId, ct);       <span class="c">// passos 1 e 2</span>
+VersionGuard.EnsureExpectedVersion(payment, command.ExpectedVersion); <span class="c">// passo 3 (409 se divergir)</span>
+
+var newDetails = PaymentDetails.Create(...);                           <span class="c">// valida os dados novos</span>
+payment.Amend(newDetails, command.Reason);                             <span class="c">// passos 4 e 5</span>
+await repository.SaveAsync(payment, ct);                               <span class="c">// passo 6</span></code></pre>
+<pre><code><span class="c">// Payment.cs — o agregado decide</span>
+public void Amend(PaymentDetails newDetails, string? reason)
+{
+    EnsureNotDeleted("alterar");          <span class="c">// excluído não pode ser alterado</span>
+    if (newDetails == Details)            <span class="c">// nada mudou? então não há fato novo</span>
+        throw new DomainException("Nenhuma alteração foi informada...");
+
+    Raise(new PaymentAmended(Id, newDetails.Amount, ..., reason));
+}</code></pre>
+  <p>Há uma separação importante dentro do agregado:</p>
+  <ul>
+    <li><strong>Métodos de comando</strong> (<code>Amend</code>, <code>Delete</code>...) <strong>decidem</strong>: validam as regras e geram o evento.</li>
+    <li><strong><code>When(evento)</code></strong> <strong>só aplica</strong>: muda o estado, sem validar nada. É ele que roda ao reconstruir o histórico.</li>
+  </ul>
+<pre><code>protected override void When(IDomainEvent @event)
+{
+    switch (@event)
+    {
+        case PaymentRegistered e: Id = e.PaymentId; CustomerId = e.CustomerId; Details = ...; break;
+        case PaymentAmended e:    Details = ...; break;
+        case PaymentDeleted:      IsDeleted = true; break;
+        case PaymentRestored:     IsDeleted = false; break;
+    }
+}</code></pre>
+  <div class="callout"><strong>Quem e quando</strong>
+    O <code>EventSourcedPaymentRepository</code> monta os metadados no momento de gravar: o usuário vem do <code>IRequestContext</code>
+    (header <code>X-User-Id</code>) e a hora vem do <code>TimeProvider</code>. Nenhum evento é gravado sem autor e sem data.</div>
+
+  <!-- 6 -->
+  <h2 id="leitura">6. O caminho da leitura: como as mudanças são descobertas</h2>
+  <p>Esta é a parte que resolve o problema. <strong>O diff não fica gravado.</strong> Ele é <strong>calculado</strong> a partir dos eventos, em três passos:</p>
+  <div class="steps">
+    <div class="step"><span class="n">1</span><h4>Reproduzir</h4>
+      <p><code>Payment.ReplayVersions</code> aplica os eventos um a um e tira uma fotografia (<code>PaymentSnapshot</code>) depois de cada um.</p></div>
+    <div class="step"><span class="n">2</span><h4>Comparar</h4>
+      <p><code>PaymentComparer.Compare(antes, depois)</code> devolve só os campos que mudaram: <code>de → para</code>.</p></div>
+    <div class="step"><span class="n">3</span><h4>Enriquecer</h4>
+      <p><code>PaymentTimeline</code> junta o diff com o tipo da operação, quem, quando e motivo, formando uma <code>HistoryEntry</code>.</p></div>
+  </div>
+<pre><code>public static IReadOnlyList&lt;PaymentSnapshot&gt; ReplayVersions(IEnumerable&lt;IDomainEvent&gt; history)
+{
+    var payment = new Payment();
+    var snapshots = new List&lt;PaymentSnapshot&gt;();
+    foreach (var @event in history)
+    {
+        payment.Apply(@event);
+        snapshots.Add(payment.ToSnapshot());   <span class="c">// estado completo na versão N</span>
+    }
+    return snapshots;
+}</code></pre>
+<pre><code><span class="c">// PaymentComparer — explícito, sem reflection: renomear um campo quebra a compilação, não a auditoria</span>
+AddIfChanged(changes, "amount",      from?.Details.Amount,      to.Details.Amount);
+AddIfChanged(changes, "currency",    from?.Details.Currency,    to.Details.Currency);
+AddIfChanged(changes, "paymentDate", from?.Details.PaymentDate, to.Details.PaymentDate);
+AddIfChanged(changes, "method",      from?.Details.Method,      to.Details.Method);
+AddIfChanged(changes, "description", from?.Details.Description, to.Details.Description);
+AddIfChanged(changes, "isDeleted",   from.IsDeleted,            to.IsDeleted);</code></pre>
+
+  <h3>Exemplo real: o histórico do "Aluguel novembro"</h3>
+  <p>Saída de <code>GET /payments/{id}/history</code>, desenhada como linha do tempo:</p>
+  <div class="timeline">
+    <div class="ev reg">
+      <div class="ev-head"><span class="v">v1</span><span class="tag t-reg">Registered</span><span class="meta">maria · 04/12 18:59:05</span></div>
+      <div class="state">R$ 1.500,00 · 05/11/2026 · Pix · "Aluguel novembro"</div>
+      <div class="changes">
+        <span class="chg">amount: <span class="from">null</span> → <span class="to">1500.00</span></span>
+        <span class="chg">currency: <span class="from">null</span> → <span class="to">BRL</span></span>
+        <span class="chg">paymentDate: <span class="from">null</span> → <span class="to">2026-11-05</span></span>
+        <span class="chg">method: <span class="from">null</span> → <span class="to">Pix</span></span>
+        <span class="chg">description: <span class="from">null</span> → <span class="to">Aluguel novembro</span></span>
+      </div>
+    </div>
+    <div class="ev amd">
+      <div class="ev-head"><span class="v">v2</span><span class="tag t-amd">Amended</span><span class="meta">maria · 04/12 18:59:06</span></div>
+      <div class="ev-reason">Motivo: <b>Valor com multa</b></div>
+      <div class="changes"><span class="chg">amount: <span class="from">1500.00</span> → <span class="to">1550.00</span></span></div>
+    </div>
+    <div class="ev amd">
+      <div class="ev-head"><span class="v">v3</span><span class="tag t-amd">Amended</span><span class="meta">joao · 04/12 18:59:06</span></div>
+      <div class="ev-reason">Motivo: <b>Data errada</b></div>
+      <div class="changes">
+        <span class="chg">paymentDate: <span class="from">2026-11-05</span> → <span class="to">2026-11-07</span></span>
+        <span class="chg">method: <span class="from">Pix</span> → <span class="to">BankTransfer</span></span>
+      </div>
+    </div>
+    <div class="ev del">
+      <div class="ev-head"><span class="v">v4</span><span class="tag t-del">Deleted</span><span class="meta">maria · 04/12 18:59:07</span></div>
+      <div class="ev-reason">Motivo: <b>Lançado em duplicidade</b></div>
+      <div class="changes"><span class="chg">isDeleted: <span class="from">false</span> → <span class="to">true</span></span></div>
+    </div>
+  </div>
+
+  <h3>Comparando versões não vizinhas</h3>
+  <p><code>GET /payments/{id}/compare?from=1&amp;to=4</code> acumula todas as diferenças entre as duas fotografias:</p>
+  <table>
+    <tr><th>Campo</th><th>Versão 1</th><th>Versão 4</th></tr>
+    <tr><td><code>amount</code></td><td>1500.00</td><td><strong>1550.00</strong></td></tr>
+    <tr><td><code>paymentDate</code></td><td>2026-11-05</td><td><strong>2026-11-07</strong></td></tr>
+    <tr><td><code>method</code></td><td>Pix</td><td><strong>BankTransfer</strong></td></tr>
+    <tr><td><code>isDeleted</code></td><td>false</td><td><strong>true</strong></td></tr>
+  </table>
+
+  <!-- 7 -->
+  <h2 id="perguntas">7. As perguntas do negócio e onde estão as respostas</h2>
+  <table class="qa">
+    <tr><th>Pergunta</th><th>Endpoint</th><th>O que devolve</th></tr>
+    <tr><td>O que aconteceu com <em>este</em> pagamento?</td><td><code>GET /payments/{id}/history</code></td><td>cada versão com tipo, quem, quando, motivo e campos de → para</td></tr>
+    <tr><td>Como ele estava <em>antes</em>?</td><td><code>GET /payments/{id}?version=1</code></td><td>o estado exato numa versão passada</td></tr>
+    <tr><td>O que mudou <em>entre</em> dois momentos?</td><td><code>GET /payments/{id}/compare?from=1&amp;to=3</code></td><td>as duas fotografias e o diff acumulado</td></tr>
+    <tr><td>O que o cliente fez em <em>todos</em> os pagamentos?</td><td><code>GET /customers/{id}/payments/audit</code></td><td>linha do tempo cronológica e resumo</td></tr>
+    <tr><td>Quais pagamentos ele <em>excluiu</em>?</td><td><code>.../audit?changeType=Deleted</code></td><td>só as exclusões, com o motivo</td></tr>
+    <tr><td>O que ele <em>alterou no mês</em>?</td><td><code>.../audit?from=2026-11-01&amp;to=2026-11-30&amp;changeType=Amended</code></td><td>alterações no período</td></tr>
+    <tr><td>Quais estão <em>ativos hoje</em>?</td><td><code>GET /customers/{id}/payments</code></td><td>estado atual, sem os excluídos</td></tr>
+    <tr><td>E os excluídos?</td><td><code>GET /customers/{id}/payments?includeDeleted=true</code></td><td>todos, marcados com <code>isDeleted</code></td></tr>
+  </table>
+
+  <h3>A trilha de auditoria do cliente</h3>
+  <p><code>GET /customers/{customerId}/payments/audit</code> é a visão mais completa do problema. Ela:</p>
+  <ol>
+    <li>lê <strong>todos</strong> os eventos do cliente (<code>ReadByCustomerAsync</code>);</li>
+    <li>agrupa por pagamento e monta a <code>PaymentTimeline</code> de cada um;</li>
+    <li>junta todas as entradas numa única linha do tempo, em ordem cronológica;</li>
+    <li>aplica os filtros (<code>from</code>, <code>to</code>, <code>changeType</code>) e calcula um resumo.</li>
+  </ol>
+<pre><code>"summary": { "paymentsAffected": 2, "registered": 2, "amended": 2, "deleted": 1, "restored": 0 }</code></pre>
+  <div class="callout warn"><strong>Detalhe sutil</strong>
+    O filtro de período é aplicado <em>depois</em> de montar o diff. Se uma alteração aconteceu em dezembro, mas o valor
+    anterior foi gravado em novembro, o diff continua correto (<code>1500 → 1550</code>), mesmo pedindo só dezembro.
+    Um log comum filtrado por data não teria o "antes".</div>
+
+  <!-- 8 -->
+  <h2 id="garantias">8. Garantias que o desenho oferece</h2>
+  <table>
+    <tr><th>Garantia</th><th>Como é obtida</th></tr>
+    <tr><td><strong>Nada se perde</strong></td><td>o event store só recebe inserções; exclusão é um evento (<code>PaymentDeleted</code>)</td></tr>
+    <tr><td><strong>Toda mudança tem autor, data e motivo</strong></td><td>metadados gravados pelo repositório em todo evento; exclusão exige motivo</td></tr>
+    <tr><td><strong>Ninguém sobrescreve a alteração do outro sem saber</strong></td><td>índice único <code>(streamId, version)</code> e <code>expectedVersion</code> opcional (409 Conflict)</td></tr>
+    <tr><td><strong>O histórico não fica poluído</strong></td><td>alteração sem mudança real é rejeitada (422)</td></tr>
+    <tr><td><strong>Histórico antigo sempre carrega</strong></td><td><code>PaymentDetails.FromHistory</code> não revalida; regras novas valem só para operações novas</td></tr>
+    <tr><td><strong>Renomear classes não quebra o banco</strong></td><td>nomes estáveis (<code>payment-amended</code>) no <code>EventTypeRegistry</code></td></tr>
+    <tr><td><strong>O diff é sempre coerente com o estado</strong></td><td>estado e diff saem da mesma fonte: os eventos</td></tr>
+  </table>
+
+  <!-- 9 -->
+  <h2 id="limites">9. Limites desta POC e próximos passos</h2>
+  <ul>
+    <li><strong>Desempenho das consultas do cliente.</strong> Listagem e auditoria reconstroem todos os streams do cliente a cada chamada.
+      Isso funciona bem até alguns milhares de eventos por cliente. Acima disso, o caminho é uma <strong>projeção</strong>:
+      uma coleção <code>payment_changes</code> atualizada a cada evento e consultada diretamente.</li>
+    <li><strong>Imutabilidade no banco.</strong> A aplicação nunca altera eventos, mas um usuário com acesso ao Mongo poderia.
+      Em produção, o usuário da aplicação deve ter permissão só de <code>insert</code>/<code>find</code> na coleção <code>events</code>.</li>
+    <li><strong>Identidade.</strong> <code>performedBy</code> vem do header <code>X-User-Id</code>; em produção deve vir do token autenticado.</li>
+    <li><strong>Evolução dos eventos.</strong> Se o formato de um evento mudar, usar <em>upcasting</em> (converter o evento antigo
+      para o formato novo na leitura) em vez de editar documentos gravados.</li>
+    <li><strong>Integração.</strong> Para avisar outros sistemas sobre alterações, publicar eventos via <strong>Outbox</strong>.</li>
+    <li><strong>LGPD.</strong> Se os eventos tiverem dados pessoais, considerar <em>crypto-shredding</em>. O histórico é eterno,
+      então é preciso um jeito de "esquecer" alguém sem apagar eventos.</li>
+  </ul>
+
+  <!-- 10 -->
+  <h2 id="codigo">10. Mapa do código</h2>
+  <table>
+    <tr><th>Arquivo</th><th>Papel</th></tr>
+    <tr><td><code>Domain/Abstractions/AggregateRoot.cs</code></td><td>base: versão, eventos pendentes, <code>Raise</code>/<code>Apply</code>/<code>When</code></td></tr>
+    <tr><td><code>Domain/Payments/Payment.cs</code></td><td>agregado: regras, <code>FromHistory</code>, <code>ReplayVersions</code></td></tr>
+    <tr><td><code>Domain/Payments/Events/PaymentEvents.cs</code></td><td>os 4 eventos</td></tr>
+    <tr><td><code>Domain/Payments/PaymentComparer.cs</code></td><td>diff campo a campo</td></tr>
+    <tr><td><code>Application/Payments/History/PaymentTimeline.cs</code></td><td>junta replay, diff e metadados em <code>HistoryEntry</code></td></tr>
+    <tr><td><code>Application/Payments/Queries/*.cs</code></td><td>histórico, comparação, viagem no tempo, auditoria</td></tr>
+    <tr><td><code>Application/Payments/Commands/*.cs</code></td><td>incluir, alterar, excluir, restaurar</td></tr>
+    <tr><td><code>Infrastructure/EventStore/MongoEventStore.cs</code></td><td>append com concorrência otimista e leitura de streams</td></tr>
+    <tr><td><code>Infrastructure/Persistence/EventSourcedPaymentRepository.cs</code></td><td>carrega e salva o agregado, grava os metadados</td></tr>
+  </table>
+  <p style="color:var(--muted);font-size:14px">Todos os caminhos são relativos a <code>src/Payments.*</code>.</p>
+
+  <!-- 11 -->
+  <h2 id="glossario">11. Glossário</h2>
+  <table>
+    <tr><td><strong>Evento</strong></td><td>fato que já aconteceu, imutável (ex.: <code>PaymentAmended</code>)</td></tr>
+    <tr><td><strong>Stream</strong></td><td>sequência de eventos de uma entidade; aqui, um por pagamento</td></tr>
+    <tr><td><strong>Versão</strong></td><td>posição do evento no stream (1, 2, 3...); também é a "versão" do pagamento</td></tr>
+    <tr><td><strong>Agregado</strong></td><td>objeto que aplica as regras de negócio e gera eventos (<code>Payment</code>)</td></tr>
+    <tr><td><strong>Reidratar</strong></td><td>reconstruir o estado aplicando os eventos em ordem</td></tr>
+    <tr><td><strong>Snapshot</strong></td><td>aqui, a fotografia do estado numa versão (<code>PaymentSnapshot</code>)</td></tr>
+    <tr><td><strong>Event store</strong></td><td>banco append-only de eventos (coleção <code>events</code> no MongoDB)</td></tr>
+    <tr><td><strong>Concorrência otimista</strong></td><td>detectar, na gravação, que outra operação mudou o stream desde a leitura</td></tr>
+    <tr><td><strong>Projeção / read model</strong></td><td>visão de leitura derivada dos eventos, otimizada para consulta</td></tr>
+  </table>
+
+  <footer>POC Pagamentos · .NET 10 · MongoDB · versão Markdown em <code>docs/event-sourcing.md</code></footer>
+</main>
+</div>
+</body>
+</html>

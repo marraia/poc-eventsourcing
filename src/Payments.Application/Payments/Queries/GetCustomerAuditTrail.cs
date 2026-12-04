@@ -1,0 +1,55 @@
+using Payments.Application.Abstractions;
+using Payments.Application.Payments.History;
+
+namespace Payments.Application.Payments.Queries;
+
+public sealed record AuditSummary(
+    int PaymentsAffected,
+    int Registered,
+    int Amended,
+    int Deleted,
+    int Restored);
+
+public sealed record CustomerAuditTrailResponse(
+    Guid CustomerId,
+    DateTimeOffset? From,
+    DateTimeOffset? To,
+    AuditSummary Summary,
+    IReadOnlyList<HistoryEntry> Entries);
+
+/// <summary>
+/// Tudo o que o cliente fez sobre os seus pagamentos, em ordem cronológica, com o diff de cada operação.
+/// </summary>
+public sealed class GetCustomerAuditTrailHandler(IEventStore eventStore)
+{
+    public async Task<CustomerAuditTrailResponse> HandleAsync(
+        Guid customerId,
+        DateTimeOffset? from,
+        DateTimeOffset? to,
+        ChangeType? changeType,
+        CancellationToken cancellationToken)
+    {
+        // Lê o stream inteiro de cada pagamento, mesmo fora do período: o diff de uma
+        // alteração depende do estado anterior, que pode ter sido gravado antes de "from".
+        var events = await eventStore.ReadByCustomerAsync(customerId, cancellationToken);
+
+        var entries = events
+            .GroupBy(e => e.StreamId)
+            .SelectMany(stream => PaymentTimeline.From(stream.ToList()).Entries())
+            .Where(e => from is null || e.OccurredAt >= from)
+            .Where(e => to is null || e.OccurredAt <= to)
+            .Where(e => changeType is null || e.ChangeType == changeType)
+            .OrderBy(e => e.OccurredAt)
+            .ThenBy(e => e.Version)
+            .ToList();
+
+        var summary = new AuditSummary(
+            PaymentsAffected: entries.Select(e => e.PaymentId).Distinct().Count(),
+            Registered: entries.Count(e => e.ChangeType == ChangeType.Registered),
+            Amended: entries.Count(e => e.ChangeType == ChangeType.Amended),
+            Deleted: entries.Count(e => e.ChangeType == ChangeType.Deleted),
+            Restored: entries.Count(e => e.ChangeType == ChangeType.Restored));
+
+        return new CustomerAuditTrailResponse(customerId, from, to, summary, entries);
+    }
+}
