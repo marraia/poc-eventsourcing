@@ -483,3 +483,8 @@ $RECYCLE.BIN/
 
 # Frontend
 src/Payments.Web/dist/
+
+# Certificados locais (cada máquina usa os seus; veja certs/README.md)
+certs/*.crt
+certs/*.pem
+certs/*.cer

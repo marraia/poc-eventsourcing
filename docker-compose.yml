@@ -36,7 +36,8 @@ services:
 
   web:
     build:
-      context: src/Payments.Web
+      context: .
+      dockerfile: src/Payments.Web/Dockerfile
     container_name: payments-web
     ports:
       - "5173:80"

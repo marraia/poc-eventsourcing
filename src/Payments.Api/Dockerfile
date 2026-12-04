@@ -1,14 +1,25 @@
-# Contexto de build: raiz do repositório (docker compose cuida disso).
+# Contexto de build: raiz do repositório (o docker-compose.yml já faz isso).
 
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
-WORKDIR /src
+WORKDIR /source
 
-# Restore em camada separada: só refaz quando algum .csproj muda.
+# Certificados extras para redes com inspeção de HTTPS (veja certs/README.md). Sem arquivos .crt, não muda nada.
+COPY certs/ /usr/local/share/ca-certificates/extra/
+RUN update-ca-certificates
+
+# Restore em camada separada: só é refeito quando algum .csproj muda.
+COPY nuget.config ./
 COPY src/Payments.Domain/Payments.Domain.csproj src/Payments.Domain/
 COPY src/Payments.Application/Payments.Application.csproj src/Payments.Application/
 COPY src/Payments.Infrastructure/Payments.Infrastructure.csproj src/Payments.Infrastructure/
 COPY src/Payments.Api/Payments.Api.csproj src/Payments.Api/
-RUN dotnet restore src/Payments.Api/Payments.Api.csproj
+
+# --disable-parallel e novas tentativas: deixam o restore estável em redes lentas ou instáveis dentro do Docker.
+RUN for attempt in 1 2 3; do \
+      dotnet restore src/Payments.Api/Payments.Api.csproj --disable-parallel && exit 0; \
+      echo "dotnet restore falhou (tentativa $attempt de 3). Tentando novamente..."; sleep 5; \
+    done; \
+    echo "Não foi possível baixar os pacotes do NuGet. Se o erro for UntrustedRoot, veja certs/README.md."; exit 1
 
 COPY src/Payments.Domain/ src/Payments.Domain/
 COPY src/Payments.Application/ src/Payments.Application/

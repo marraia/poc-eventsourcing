@@ -25,6 +25,20 @@ Para parar: `docker compose down`. Para apagar também os eventos gravados: `doc
 No Docker, o frontend é servido por um **nginx**, que repassa `/api/*` para o container da API,
 fazendo o mesmo papel do proxy do Vite.
 
+### Problemas comuns no `docker compose up`
+
+| Sintoma | Causa provável | Solução |
+|---|---|---|
+| `NU1301: Unable to load the service index for source https://api.nuget.org/...` ou timeout no `dotnet restore` | o container não chega ao nuget.org: proxy corporativo, DNS, VPN ou IPv6 | **Proxy:** configure em Docker Desktop → *Settings → Resources → Proxies*; o Docker repassa ao build. **DNS:** adicione `"dns": ["8.8.8.8", "1.1.1.1"]` em *Settings → Docker Engine* e reinicie o Docker. Teste com `docker run --rm mcr.microsoft.com/dotnet/sdk:10.0 curl -sI https://api.nuget.org/v3/index.json` |
+| `UntrustedRoot` / `The SSL connection could not be established` no `dotnet restore` ou no `npm ci` | a rede ou o antivírus inspeciona o HTTPS (Zscaler, Fortinet, proxy corporativo, Kaspersky, Avast...) e o container não confia no certificado | rode `powershell -ExecutionPolicy Bypass -File scripts\export-certificate.ps1` e depois `docker compose build --no-cache`. Detalhes em [`certs/README.md`](certs/README.md) |
+| `no matching manifest for windows/amd64` | Docker Desktop no modo *Windows containers* | clique com o botão direito no ícone do Docker → *Switch to Linux containers* |
+| `Additional property name is not allowed` | Compose v1 antigo (`docker-compose` com hífen) | use o Compose v2: `docker compose` (com espaço), que já vem com o Docker Desktop atual |
+| `port is already allocated` (5173, 5097 ou 17018) | outra aplicação usando a porta | pare a aplicação ou mude a porta da esquerda em `docker-compose.yml` (ex.: `"5174:80"`) |
+| `COPY failed: ... src/Payments.Domain/...: not found` | build rodado de dentro de `src/Payments.Api` | rode `docker compose up -d --build` **na raiz do repositório** |
+
+> Nos logs do build aparecem caminhos como `/source/src/Payments.Domain/...`. Isso é esperado:
+> `/source` é a pasta de trabalho dentro do container e `src/` é a pasta do repositório.
+
 ### Desenvolvimento local (hot reload)
 
 Pré-requisitos: Docker, .NET 10 SDK e Node 20+.
@@ -176,3 +190,7 @@ Exemplo de entrada do histórico:
 - **Autenticação**: tirar `performedBy` do token, e não de um header.
 - **Upcasting/versionamento** de eventos quando o schema evoluir.
 - **LGPD**: crypto-shredding para dados pessoais nos eventos, se houver.
+
+## Licença
+
+[MIT](LICENSE)
