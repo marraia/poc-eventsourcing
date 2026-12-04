@@ -15,12 +15,14 @@ internal static class EventTypeRegistry
         ["payment-amended"] = typeof(PaymentAmended),
         ["payment-deleted"] = typeof(PaymentDeleted),
         ["payment-restored"] = typeof(PaymentRestored),
+        ["payment-imported"] = typeof(PaymentImported),
+        ["payment-registered-outside-api"] = typeof(PaymentRegisteredOutsideApi),
+        ["payment-changed-outside-api"] = typeof(PaymentChangedOutsideApi),
+        ["payment-deleted-outside-api"] = typeof(PaymentDeletedOutsideApi),
     };
 
     private static readonly Dictionary<Type, string> NamesByType =
         TypesByName.ToDictionary(pair => pair.Value, pair => pair.Key);
-
-    public static IEnumerable<Type> AllTypes => TypesByName.Values;
 
     public static string NameOf(IDomainEvent @event) =>
         NamesByType.TryGetValue(@event.GetType(), out var name)

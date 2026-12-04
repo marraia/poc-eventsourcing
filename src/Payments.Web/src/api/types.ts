@@ -3,8 +3,11 @@
 export const PAYMENT_METHODS = ['Pix', 'CreditCard', 'DebitCard', 'BankSlip', 'BankTransfer', 'Cash'] as const
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number]
 
-export const CHANGE_TYPES = ['Registered', 'Amended', 'Deleted', 'Restored'] as const
+export const CHANGE_TYPES = ['Registered', 'Amended', 'Deleted', 'Restored', 'Imported'] as const
 export type ChangeType = (typeof CHANGE_TYPES)[number]
+
+/** Origem do evento: API, carga inicial ou processo legado (alterado direto na tabela payments). */
+export type EventSource = 'api' | 'import' | 'legacy'
 
 export interface Payment {
   paymentId: string
@@ -46,6 +49,7 @@ export interface HistoryEntry {
   paymentId: string
   version: number
   changeType: ChangeType
+  source: EventSource
   occurredAt: string
   performedBy: string
   reason: string | null
@@ -75,6 +79,8 @@ export interface AuditSummary {
   amended: number
   deleted: number
   restored: number
+  imported: number
+  outsideSystem: number
 }
 
 export interface AuditTrail {
@@ -97,5 +103,20 @@ export interface RawEvent {
   version: number
   eventType: string
   data: Record<string, unknown>
-  metadata: { occurredAt: string; performedBy: string; correlationId: string }
+  metadata: { occurredAt: string; performedBy: string; correlationId: string; source: EventSource }
+}
+
+/** Excluído: a linha foi apagada da tabela payments; o estado vem do event store. */
+export interface DeletedPayment {
+  payment: Payment
+  deletedAt: string
+  deletedBy: string
+  reason: string | null
+  source: EventSource
+}
+
+export interface CaptureResult {
+  inspected: number
+  recorded: number
+  failed: number
 }

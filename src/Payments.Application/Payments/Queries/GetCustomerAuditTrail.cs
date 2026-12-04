@@ -8,7 +8,9 @@ public sealed record AuditSummary(
     int Registered,
     int Amended,
     int Deleted,
-    int Restored);
+    int Restored,
+    int Imported,
+    int OutsideSystem);
 
 public sealed record CustomerAuditTrailResponse(
     Guid CustomerId,
@@ -48,7 +50,9 @@ public sealed class GetCustomerAuditTrailHandler(IEventStore eventStore)
             Registered: entries.Count(e => e.ChangeType == ChangeType.Registered),
             Amended: entries.Count(e => e.ChangeType == ChangeType.Amended),
             Deleted: entries.Count(e => e.ChangeType == ChangeType.Deleted),
-            Restored: entries.Count(e => e.ChangeType == ChangeType.Restored));
+            Restored: entries.Count(e => e.ChangeType == ChangeType.Restored),
+            Imported: entries.Count(e => e.ChangeType == ChangeType.Imported),
+            OutsideSystem: entries.Count(e => e.Source == EventSources.Legacy));
 
         return new CustomerAuditTrailResponse(customerId, from, to, summary, entries);
     }

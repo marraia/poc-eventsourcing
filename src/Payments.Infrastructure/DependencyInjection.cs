@@ -1,10 +1,10 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Options;
-using MongoDB.Driver;
 using Payments.Application.Abstractions;
 using Payments.Infrastructure.EventStore;
-using Payments.Infrastructure.Persistence;
+using Payments.Infrastructure.Legacy;
+using Payments.Infrastructure.MySql;
+using Payments.Infrastructure.Payments;
 
 namespace Payments.Infrastructure;
 
@@ -12,20 +12,28 @@ public static class DependencyInjection
 {
     public static IServiceCollection AddInfrastructure(this IServiceCollection services, IConfiguration configuration)
     {
-        MongoSerialization.Configure();
+        DapperSetup.Configure();
 
-        services.Configure<MongoDbOptions>(configuration.GetSection(MongoDbOptions.SectionName));
+        services.Configure<MySqlOptions>(configuration.GetSection(MySqlOptions.SectionName));
+        services.Configure<LegacyCaptureOptions>(configuration.GetSection(LegacyCaptureOptions.SectionName));
 
-        services.AddSingleton<IMongoClient>(sp =>
-            new MongoClient(sp.GetRequiredService<IOptions<MongoDbOptions>>().Value.ConnectionString));
-        services.AddSingleton(sp =>
-            sp.GetRequiredService<IMongoClient>()
-                .GetDatabase(sp.GetRequiredService<IOptions<MongoDbOptions>>().Value.Database));
-
-        services.AddSingleton<IEventStore, MongoEventStore>();
-        services.AddScoped<IPaymentRepository, EventSourcedPaymentRepository>();
         services.AddSingleton(TimeProvider.System);
-        services.AddHostedService<MongoIndexInitializer>();
+        services.AddSingleton<MySqlConnectionFactory>();
+
+        // Event store + estado atual (tabela payments), gravados na mesma transação.
+        services.AddSingleton<IEventStore, MySqlEventStore>();
+        services.AddSingleton<IPaymentQueries, MySqlPaymentQueries>();
+        services.AddScoped<IPaymentRepository, MySqlPaymentRepository>();
+
+        // Captura do que o legado grava direto em payments. Ponto de troca: CDC/Datastream.
+        services.AddSingleton<LegacySynchronizer>();
+        services.AddSingleton<ILegacyChangeCapture, ReconciliationChangeCapture>();
+        services.AddSingleton<IBaselineImporter, BaselineImporter>();
+        services.AddSingleton<LegacyProcessSimulator>(); // só para demonstração
+
+        // Ordem importa: o schema é criado antes do worker começar.
+        services.AddHostedService<EventStoreSchemaInitializer>();
+        services.AddHostedService<LegacyCaptureWorker>();
 
         return services;
     }

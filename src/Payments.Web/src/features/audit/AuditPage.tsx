@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { CHANGE_TYPES, type AuditFilters, type ChangeType } from '../../api/types'
 import { useSession } from '../../app/session'
-import { ChangeBadge } from '../../components/ChangeBadge'
+import { ChangeBadge, SourceBadge } from '../../components/ChangeBadge'
 import { ChangeList } from '../../components/ChangeList'
 import { Empty, ErrorBox, Loading } from '../../components/Feedback'
 import { CHANGE_LABELS, formatDateTime, shortId } from '../../lib/format'
@@ -54,6 +54,9 @@ export function AuditPage({ onOpenPayment }: { onOpenPayment: (paymentId: string
           <div className="stat s-amended"><span>{summary.amended}</span>alterações</div>
           <div className="stat s-deleted"><span>{summary.deleted}</span>exclusões</div>
           <div className="stat s-restored"><span>{summary.restored}</span>restaurações</div>
+          <div className="stat s-legacy" title="Alterações gravadas direto na tabela payments, detectadas pela reconciliação">
+            <span>{summary.outsideSystem}</span>fora do sistema
+          </div>
         </div>
       )}
 
@@ -67,6 +70,7 @@ export function AuditPage({ onOpenPayment }: { onOpenPayment: (paymentId: string
             <li key={`${e.paymentId}-${e.version}`} className={`timeline-item t-${e.changeType.toLowerCase()}`}>
               <div className="timeline-head">
                 <ChangeBadge type={e.changeType} />
+                <SourceBadge source={e.source} />
                 <button className="link" onClick={() => onOpenPayment(e.paymentId)} title="Abrir pagamento">
                   {labels.get(e.paymentId) ?? 'Pagamento'} <span className="muted">#{shortId(e.paymentId)}</span>
                 </button>

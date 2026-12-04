@@ -1,5 +1,7 @@
 using Payments.Application.Abstractions;
+using Payments.Application.Payments;
 using Payments.Domain.Abstractions;
+using Payments.Domain.Payments;
 
 namespace Payments.Tests.Application;
 
@@ -24,6 +26,30 @@ internal sealed class InMemoryEventStore : IEventStore
 
     public Task<IReadOnlyList<StoredEvent>> ReadByCustomerAsync(Guid customerId, CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyList<StoredEvent>>(_events.Where(e => e.CustomerId == customerId).ToList());
+}
+
+/// <summary>Simula a tabela payments: estado atual dos streams ativos (excluídos não aparecem).</summary>
+internal sealed class InMemoryPaymentQueries(InMemoryEventStore store) : IPaymentQueries
+{
+    public async Task<PaymentResponse?> GetCurrentAsync(Guid paymentId, CancellationToken cancellationToken)
+    {
+        var events = await store.ReadStreamAsync(paymentId, cancellationToken);
+        if (events.Count == 0)
+            return null;
+        var snapshot = Payment.FromHistory(events.Select(e => e.Data)).ToSnapshot();
+        return snapshot.IsDeleted ? null : PaymentResponse.From(snapshot);
+    }
+
+    public async Task<IReadOnlyList<PaymentResponse>> ListByCustomerAsync(Guid customerId, CancellationToken cancellationToken) =>
+        (await Snapshots(customerId, cancellationToken)).Where(s => !s.IsDeleted).Select(PaymentResponse.From).ToList();
+
+    public async Task<IReadOnlyList<Guid>> ListDeletedIdsAsync(Guid customerId, CancellationToken cancellationToken) =>
+        (await Snapshots(customerId, cancellationToken)).Where(s => s.IsDeleted).Select(s => s.PaymentId).ToList();
+
+    private async Task<IEnumerable<PaymentSnapshot>> Snapshots(Guid customerId, CancellationToken cancellationToken) =>
+        (await store.ReadByCustomerAsync(customerId, cancellationToken))
+            .GroupBy(e => e.StreamId)
+            .Select(g => Payment.FromHistory(g.Select(e => e.Data)).ToSnapshot());
 }
 
 internal sealed class FakeRequestContext : IRequestContext

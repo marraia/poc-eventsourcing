@@ -19,6 +19,7 @@ public static class DependencyInjection
         services.AddScoped<ComparePaymentVersionsHandler>();
         services.AddScoped<GetCustomerAuditTrailHandler>();
         services.AddScoped<GetPaymentEventsHandler>();
+        services.AddScoped<GetDeletedPaymentsHandler>();
 
         return services;
     }

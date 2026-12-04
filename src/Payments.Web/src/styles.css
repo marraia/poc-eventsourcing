@@ -106,6 +106,9 @@ input[type="range"] { flex: 1; accent-color: var(--accent); padding: 0; border: 
 .badge-deleted { background: var(--bad-soft); color: var(--bad); }
 .badge-restored { background: var(--info-soft); color: var(--info); }
 .badge-current { background: var(--accent-soft); color: var(--accent); }
+.badge-imported { background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
+.badge-source-import { background: transparent; color: var(--muted); border: 1px dashed var(--border); }
+.badge-source-legacy { background: var(--bad); color: #fff; }
 
 /* ---------- Detalhe ---------- */
 .detail-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
@@ -132,6 +135,7 @@ input[type="range"] { flex: 1; accent-color: var(--accent); padding: 0; border: 
 .t-amended::before { border-color: var(--warn); }
 .t-deleted::before { border-color: var(--bad); }
 .t-restored::before { border-color: var(--info); }
+.t-imported::before { border-color: var(--muted); }
 .timeline-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .version { font: 700 12.5px ui-monospace, Consolas, monospace; }
 .reason { margin-top: 4px; font-size: 13px; color: var(--muted); }
@@ -171,7 +175,7 @@ input[type="range"] { flex: 1; accent-color: var(--accent); padding: 0; border: 
 
 /* ---------- Auditoria ---------- */
 .filters { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
-.summary { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-bottom: 16px; }
+.summary { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-bottom: 16px; }
 @media (max-width: 800px) { .summary { grid-template-columns: repeat(2, 1fr); } }
 .stat { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; color: var(--muted); font-size: 12.5px; }
 .stat span { display: block; font-size: 24px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
@@ -202,3 +206,10 @@ input[type="range"] { flex: 1; accent-color: var(--accent); padding: 0; border: 
 .toast-success { border-left-color: var(--ok); }
 .toast-error { border-left-color: var(--bad); }
 .toast-info { border-left-color: var(--accent); }
+
+/* ---------- Processo legado (demo) ---------- */
+.legacy-box { margin-top: 12px; padding: 10px 12px; border: 1px dashed var(--bad); border-radius: 10px; background: var(--bad-soft); }
+.legacy-box h3 { margin: 0 0 2px; font-size: 13px; color: var(--bad); }
+.legacy-box p { margin: 0 0 8px; font-size: 12.5px; color: var(--muted); }
+.legacy-box .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.stat.s-legacy span { color: var(--bad); }

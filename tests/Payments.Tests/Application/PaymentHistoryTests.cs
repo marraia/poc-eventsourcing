@@ -10,11 +10,12 @@ namespace Payments.Tests.Application;
 public class PaymentHistoryTests
 {
     private readonly InMemoryEventStore _store = new();
+    private InMemoryPaymentQueries Queries => new(_store);
     private readonly FakeRequestContext _user = new();
     private readonly FakeTimeProvider _clock = new(new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero));
     private readonly Guid _customerId = Guid.NewGuid();
 
-    private IPaymentRepository Repository => new TestRepository(_store, _user, _clock);
+    private TestRepository Repository => new(_store, _user, _clock);
 
     private async Task<Guid> RegisterAsync(decimal amount)
     {
@@ -70,8 +71,8 @@ public class PaymentHistoryTests
         var id = await RegisterAsync(1000m);
         await AmendAsync(id, 1100m);
 
-        var v1 = await new GetPaymentHandler(_store).HandleAsync(id, 1, CancellationToken.None);
-        var current = await new GetPaymentHandler(_store).HandleAsync(id, null, CancellationToken.None);
+        var v1 = await new GetPaymentHandler(Queries, _store).HandleAsync(id, 1, CancellationToken.None);
+        var current = await new GetPaymentHandler(Queries, _store).HandleAsync(id, null, CancellationToken.None);
 
         Assert.Equal(1000m, v1.Amount);
         Assert.Equal(1100m, current.Amount);
@@ -101,7 +102,7 @@ public class PaymentHistoryTests
         var all = await new GetCustomerAuditTrailHandler(_store)
             .HandleAsync(_customerId, null, null, null, CancellationToken.None);
 
-        Assert.Equal(new AuditSummary(2, Registered: 2, Amended: 1, Deleted: 1, Restored: 0), all.Summary);
+        Assert.Equal(new AuditSummary(2, Registered: 2, Amended: 1, Deleted: 1, Restored: 0, Imported: 0, OutsideSystem: 0), all.Summary);
         Assert.Equal([a, b, a, b], all.Entries.Select(e => e.PaymentId));
 
         // Período a partir das 11h: o diff da alteração usa o estado anterior, gravado fora do período.
@@ -128,7 +129,7 @@ public class PaymentHistoryTests
         var b = await RegisterAsync(200m);
         await DeleteAsync(b);
 
-        var handler = new GetCustomerPaymentsHandler(_store);
+        var handler = new GetCustomerPaymentsHandler(Queries, _store);
         var active = await handler.HandleAsync(_customerId, includeDeleted: false, CancellationToken.None);
         var all = await handler.HandleAsync(_customerId, includeDeleted: true, CancellationToken.None);
 
@@ -137,7 +138,44 @@ public class PaymentHistoryTests
     }
 
     /// <summary>Mesmo comportamento do repositório real, sem depender da Infrastructure.</summary>
-    private sealed class TestRepository(IEventStore store, IRequestContext user, TimeProvider clock) : IPaymentRepository
+    [Fact]
+    public async Task Deleted_payments_keep_their_last_state_and_who_deleted()
+    {
+        var id = await RegisterAsync(100m);
+        _user.UserId = "joao";
+        await DeleteAsync(id);
+
+        var deleted = Assert.Single(await new GetDeletedPaymentsHandler(Queries, _store).HandleAsync(_customerId, CancellationToken.None));
+        Assert.Equal(id, deleted.Payment.PaymentId);
+        Assert.Equal(100m, deleted.Payment.Amount);
+        Assert.Equal("joao", deleted.DeletedBy);
+        Assert.Equal("lançado em duplicidade", deleted.Reason);
+
+        // Não está mais na "tabela", mas o detalhe continua disponível pelo event store.
+        var detail = await new GetPaymentHandler(Queries, _store).HandleAsync(id, null, CancellationToken.None);
+        Assert.True(detail.IsDeleted);
+    }
+
+    [Fact]
+    public async Task Changes_made_outside_the_api_appear_in_history_and_audit()
+    {
+        var id = await RegisterAsync(100m);
+        var payment = await Repository.GetAsync(id, CancellationToken.None);
+        payment.RecordChangeFromOutside(PaymentDetails.FromHistory(130m, "BRL", new DateOnly(2026, 11, 1), PaymentMethod.Pix, "Aluguel"));
+        await _store.AppendAsync(id, _customerId, payment.PersistedVersion, payment.UncommittedEvents,
+            new EventMetadata(_clock.GetUtcNow(), "sistema-legado", "legacy", EventSources.Legacy), CancellationToken.None);
+
+        var history = await new GetPaymentHistoryHandler(_store).HandleAsync(id, CancellationToken.None);
+        var outside = history.Entries[^1];
+        Assert.Equal(ChangeType.Amended, outside.ChangeType);
+        Assert.Equal(EventSources.Legacy, outside.Source);
+        Assert.Equal(new FieldChange("amount", 100m, 130m), Assert.Single(outside.Changes));
+
+        var audit = await new GetCustomerAuditTrailHandler(_store).HandleAsync(_customerId, null, null, null, CancellationToken.None);
+        Assert.Equal(1, audit.Summary.OutsideSystem);
+    }
+
+    private sealed class TestRepository(InMemoryEventStore store, IRequestContext user, TimeProvider clock) : IPaymentRepository
     {
         public async Task<Payment> GetAsync(Guid paymentId, CancellationToken ct)
         {

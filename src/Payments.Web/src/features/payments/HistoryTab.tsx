@@ -1,5 +1,5 @@
 import type { PaymentHistory } from '../../api/types'
-import { ChangeBadge } from '../../components/ChangeBadge'
+import { ChangeBadge, SourceBadge } from '../../components/ChangeBadge'
 import { ChangeList } from '../../components/ChangeList'
 import { formatDateTime } from '../../lib/format'
 
@@ -17,6 +17,7 @@ export function HistoryTab({ history }: { history: PaymentHistory }) {
             <div className="timeline-head">
               <span className="version">v{e.version}</span>
               <ChangeBadge type={e.changeType} />
+              <SourceBadge source={e.source} />
               <span className="muted small">
                 por <b>{e.performedBy}</b> · {formatDateTime(e.occurredAt)}
               </span>

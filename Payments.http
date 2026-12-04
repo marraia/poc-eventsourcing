@@ -1,5 +1,6 @@
 @api = http://localhost:5097
-@customerId = 11111111-1111-1111-1111-111111111111
+# Cliente com os pagamentos da carga inicial (docker/mysql/init)
+@customerId = 22222222-2222-2222-2222-222222222222
 # Cole aqui o paymentId retornado no primeiro POST
 @paymentId = 00000000-0000-0000-0000-000000000000
 
@@ -31,14 +32,14 @@ X-User-Id: maria
   "expectedVersion": 1
 }
 
-### 3. Excluir (lógico)
+### 3. Excluir (evento + DELETE físico na tabela payments)
 POST {{api}}/payments/{{paymentId}}/delete
 Content-Type: application/json
 X-User-Id: maria
 
 { "reason": "Lançado em duplicidade" }
 
-### 4. Restaurar
+### 4. Restaurar (evento + recria a linha a partir do event store)
 POST {{api}}/payments/{{paymentId}}/restore
 Content-Type: application/json
 X-User-Id: maria
@@ -62,3 +63,36 @@ GET {{api}}/customers/{{customerId}}/payments?includeDeleted=true
 
 ### 10. Trilha de auditoria do cliente (filtros opcionais: from, to, changeType)
 GET {{api}}/customers/{{customerId}}/payments/audit?changeType=Amended
+
+### 11. Excluídos (não existem mais na tabela payments; vêm do event store)
+GET {{api}}/customers/{{customerId}}/payments/deleted
+
+### 12. Rodar a reconciliação agora (registra o que foi gravado direto na tabela)
+POST {{api}}/admin/legacy/reconcile
+Content-Type: application/json
+
+{}
+
+### 13. Carga inicial (idempotente; também roda na subida da API)
+POST {{api}}/admin/legacy/import-baseline
+Content-Type: application/json
+
+{}
+
+### 14. DEMO (só em Development): UPDATE direto na tabela, como um processo legado
+POST {{api}}/admin/legacy/simulate/payments/{{paymentId}}/amount
+Content-Type: application/json
+
+{ "amount": 1234.56 }
+
+### 15. DEMO: DELETE direto na tabela
+POST {{api}}/admin/legacy/simulate/payments/{{paymentId}}/delete
+Content-Type: application/json
+
+{}
+
+### 16. DEMO: INSERT direto na tabela
+POST {{api}}/admin/legacy/simulate/customers/{{customerId}}/payments
+Content-Type: application/json
+
+{ "amount": 321.45, "description": "Lançado pelo sistema legado" }

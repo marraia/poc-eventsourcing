@@ -14,15 +14,16 @@ export function RawEventsTab({ paymentId, version }: { paymentId: string; versio
   return (
     <>
       <p className="tab-hint">
-        Esta é a fonte da verdade: documentos imutáveis na coleção <code>events</code> do MongoDB.
-        Tudo nas outras abas é derivado daqui.
+        Esta é a fonte da verdade do histórico: linhas imutáveis da tabela <code>payment_events</code> do
+        MySQL, gravadas na mesma transação que atualiza a tabela <code>payments</code>. Tudo nas outras abas é
+        derivado daqui.
       </p>
       {events.data.map((e) => (
         <details key={e.eventId} className="raw-event" open={e.version === events.data!.length}>
           <summary>
             <span className="version">v{e.version}</span>
             <code>{e.eventType}</code>
-            <span className="muted small">{e.metadata.performedBy} · {formatDateTime(e.metadata.occurredAt)}</span>
+            <span className="muted small">{e.metadata.performedBy} · {e.metadata.source} · {formatDateTime(e.metadata.occurredAt)}</span>
           </summary>
           <pre>{JSON.stringify({ data: e.data, metadata: e.metadata, eventId: e.eventId }, null, 2)}</pre>
         </details>

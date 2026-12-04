@@ -11,7 +11,7 @@ interface Props {
   onClose: () => void
 }
 
-/** Excluir (motivo obrigatório) ou restaurar (motivo opcional). Ambos geram eventos; nada é apagado. */
+/** Excluir (motivo obrigatório) ou restaurar (motivo opcional). A tabela muda; o histórico nunca é apagado. */
 export function ReasonDialog({ action, payment, onClose }: Props) {
   const { api, userId, notifyDataChanged } = useSession()
   const notify = useToast()
@@ -52,8 +52,9 @@ export function ReasonDialog({ action, payment, onClose }: Props) {
       <form id="reason-form" onSubmit={submit} className="stack">
         {isDelete && (
           <p className="muted small">
-            A exclusão é lógica: grava um evento <code>PaymentDeleted</code>. O pagamento some da listagem, mas
-            todo o histórico continua disponível e ele pode ser restaurado.
+            Na mesma transação: grava o evento <code>PaymentDeleted</code> (com a linha completa) e faz o
+            <code>DELETE</code> físico na tabela <code>payments</code>. Os processos que leem a tabela deixam de ver
+            o pagamento na hora; o histórico continua no event store e ele pode ser restaurado.
           </p>
         )}
         <label>

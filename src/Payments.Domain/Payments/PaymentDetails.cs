@@ -51,7 +51,8 @@ public sealed record PaymentDetails
     /// <summary>
     /// Reconstrói a partir de eventos já gravados, SEM revalidar: eventos são fatos do passado.
     /// Se as regras de validação mudarem, o histórico antigo continua sendo carregado.
+    /// Também usado para registrar fatos externos (dados gravados fora da API), que já aconteceram.
     /// </summary>
-    internal static PaymentDetails FromHistory(decimal amount, string currency, DateOnly paymentDate, PaymentMethod method, string? description)
+    public static PaymentDetails FromHistory(decimal amount, string currency, DateOnly paymentDate, PaymentMethod method, string? description)
         => new(amount, currency, paymentDate, method, description);
 }

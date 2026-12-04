@@ -4,6 +4,7 @@ import { useSession } from '../../app/session'
 import { StatusBadge } from '../../components/ChangeBadge'
 import { ErrorBox, Loading } from '../../components/Feedback'
 import { formatDate, formatMoney, METHOD_LABELS, shortId } from '../../lib/format'
+import { LegacyPaymentActions } from '../legacy/LegacyActions'
 import { useAsync } from '../../lib/useAsync'
 import { CompareTab } from './CompareTab'
 import { HistoryTab } from './HistoryTab'
@@ -60,6 +61,8 @@ export function PaymentDetail({ paymentId }: { paymentId: string }) {
           )}
         </div>
       </header>
+
+      {!p.isDeleted && <LegacyPaymentActions payment={p} />}
 
       <nav className="tabs" role="tablist">
         {TABS.map((t) => (

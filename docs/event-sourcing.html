@@ -149,12 +149,12 @@
     <li><a href="#problema">O problema</a></li>
     <li><a href="#ideia">A ideia</a></li>
     <li><a href="#eventos">Os eventos</a></li>
-    <li><a href="#mongo">No MongoDB</a></li>
+    <li><a href="#armazenamento">No MySQL</a></li>
     <li><a href="#escrita">Escrita</a></li>
     <li><a href="#leitura">Leitura e diff</a></li>
     <li><a href="#perguntas">Perguntas do negócio</a></li>
     <li><a href="#garantias">Garantias</a></li>
-    <li><a href="#mysql">MySQL + MongoDB</a></li>
+    <li><a href="#mysql">MySQL e legado</a></li>
     <li><a href="#limites">Limites e próximos passos</a></li>
     <li><a href="#codigo">Mapa do código</a></li>
     <li><a href="#glossario">Glossário</a></li>
@@ -165,9 +165,11 @@
   <h1>Event Sourcing na POC de Pagamentos</h1>
   <p class="lead">Como o projeto guarda tudo o que o cliente fez, e como responde à pergunta principal:
     <strong>quais alterações e exclusões o cliente fez nos pagamentos dele, quando, por quem e por quê?</strong></p>
-  <div class="callout"><strong>Na aplicação real: dados no MySQL, histórico no MongoDB</strong>
-    Os dados de pagamento ficam no <span class="db db-mysql">MySQL</span> e o Event Sourcing (o histórico) fica no
-    <span class="db db-mongo">MongoDB</span>. A <a href="#mysql">seção 9</a> explica como as duas bases convivem.</div>
+  <div class="callout"><strong>Nesta branch: <code>payments</code> no MySQL, histórico no event store do mesmo MySQL</strong>
+    Como na aplicação real, a tabela <span class="db db-mysql">payments</span> continua sendo a base principal, com a mesma
+    estrutura e DELETE físico. O histórico vem de um event store em <strong>tabelas novas do mesmo MySQL</strong>, gravado na
+    mesma transação. A <a href="#mysql">seção 9</a> explica a decisão, os processos legados e as alternativas
+    (MongoDB, CDC, Google Datastream).</div>
 
   <!-- 1 -->
   <h2 id="problema">1. O problema</h2>
@@ -206,7 +208,7 @@
   <ul>
     <li>Cada operação do cliente vira um <strong>evento</strong>, um fato no passado e imutável.</li>
     <li>Os eventos de um pagamento formam o <strong>stream</strong> dele, numerado por <strong>versão</strong> (1, 2, 3...).</li>
-    <li><strong>Nada é atualizado nem apagado</strong> no banco. Só se acrescentam eventos (<em>append-only</em>).</li>
+    <li><strong>Nada é atualizado nem apagado no event store.</strong> Só se acrescentam eventos (<em>append-only</em>). A tabela <code>payments</code> continua sendo atualizada (e apagada), mas sempre na mesma transação de um evento.</li>
   </ul>
   <p>Assim, <strong>o histórico deixa de ser um log paralelo e passa a ser a própria fonte da verdade</strong>.
      Se o pagamento existe, a história dele existe.</p>
@@ -221,6 +223,8 @@
     <tr><td><span class="tag t-amd">PaymentAmended</span></td><td>o cliente altera um pagamento</td><td><strong>os novos valores</strong> + motivo (opcional)</td></tr>
     <tr><td><span class="tag t-del">PaymentDeleted</span></td><td>o cliente exclui</td><td>motivo (<strong>obrigatório</strong>)</td></tr>
     <tr><td><span class="tag t-res">PaymentRestored</span></td><td>a exclusão é desfeita</td><td>motivo (opcional)</td></tr>
+    <tr><td><code>PaymentImported</code></td><td>carga inicial: a linha já existia em <code>payments</code></td><td>os dados encontrados</td></tr>
+    <tr><td><code>Payment…OutsideApi</code> (Registered, Changed, Deleted)</td><td>um processo legado gravou direto na tabela (<a href="#mysql">seção 9</a>)</td><td>os dados encontrados na tabela</td></tr>
   </table>
 <pre><code>public sealed record PaymentAmended(
     Guid PaymentId, decimal Amount, string Currency, DateOnly PaymentDate,
@@ -228,41 +232,36 @@
 
 public sealed record PaymentDeleted(Guid PaymentId, string Reason) : IDomainEvent;</code></pre>
   <ul>
-    <li><strong>Excluir é um evento, não um <code>DELETE</code>.</strong> O pagamento sai das listagens, mas a história continua lá, e ele pode até ser restaurado.</li>
+    <li><strong>Excluir gera um evento e um <code>DELETE</code> físico na tabela.</strong> O pagamento some de <code>payments</code> na hora, mas a história continua no event store, e ele pode ser restaurado a partir dela.</li>
+    <li>Os eventos "fora do sistema" <strong>não passam pelas regras de negócio</strong>: só registram um fato que já aconteceu na tabela.</li>
     <li>Os nomes descrevem <strong>o que aconteceu no negócio</strong> (<em>Amended</em>, <em>Deleted</em>), não operações de banco (<em>Updated</em>).</li>
     <li><strong>Quem</strong> e <strong>quando</strong> ficam nos <strong>metadados</strong> do envelope, não no evento.</li>
   </ul>
 
   <!-- 4 -->
-  <h2 id="mongo">4. Como um evento fica gravado no MongoDB</h2>
-  <p>Coleção <code>events</code> do banco <code>payments</code>, em <code>mongodb://localhost:17018</code>. Este é um documento real da POC:</p>
-<pre><code>{
-  _id: UUID('01a2426c-a724-...'),          <span class="c">// id do evento</span>
-  streamId: UUID('01a2426c-a1a9-...'),     <span class="c">// id do pagamento</span>
-  streamType: 'payment',
-  version: 3,                               <span class="c">// 3º evento deste pagamento</span>
-  eventType: 'payment-amended',             <span class="c">// nome estável (não é o nome da classe C#)</span>
-  customerId: UUID('11111111-...'),         <span class="c">// permite buscar tudo de um cliente</span>
-  data: {                                   <span class="c">// o fato em si</span>
-    paymentId: UUID('01a2426c-a1a9-...'),
-    amount: Decimal128('1550.00'),
-    currency: 'BRL',
-    paymentDate: '2026-11-07',
-    method: 'BankTransfer',
-    description: 'Aluguel novembro',
-    reason: 'Data errada'
-  },
-  metadata: {                               <span class="c">// auditoria</span>
-    occurredAt: ISODate('2026-12-04T18:59:06.655Z'),
-    performedBy: 'joao',
-    correlationId: '0HNQI72L3VCD9:00000001'
-  }
-}</code></pre>
-  <table>
-    <tr><th>Índice</th><th>Para quê</th></tr>
-    <tr><td><code>ux_stream_version</code> (único) em <code>streamId + version</code></td><td>impede que duas operações gravem a mesma versão (concorrência)</td></tr>
-    <tr><td><code>ix_customer_stream_version</code></td><td>lê rápido todos os eventos de um cliente</td></tr>
-  </table>
+  <h2 id="armazenamento">4. Como um evento fica gravado no MySQL</h2>
+<p>Tabela <code>payment_events</code> do banco <code>payments</code> (<code>localhost:13306</code>). Esta é uma linha real da POC (uma alteração do pagamento "Aluguel setembro"):</p>
+<pre><code>id              5                                     -- posição global (para assinantes futuros)
+event_id        01a24310-...                          -- id do evento
+stream_id       0b7e3c10-0000-4000-8000-000000000001  -- id do pagamento (= payments.payment_id)
+version         2                                     -- 2º evento deste pagamento
+customer_id     22222222-2222-2222-2222-222222222222  -- permite buscar tudo de um cliente
+event_type      payment-amended                       -- nome estável (não é o nome da classe C#)
+schema_version  1                                     -- para evoluir o formato (upcasting)
+data            {"paymentId":"0b7e3c10-...","amount":990,"currency":"BRL","paymentDate":"2026-09-05",
+                 "method":"BankSlip","description":"Aluguel setembro","reason":"reajuste"}
+row_image       {"payment_id":"0b7e3c10-...","amount":"990.00",...,"cost_center":"CC-100"}  -- a linha completa
+occurred_at     2026-12-04 21:58:13.9                 -- auditoria
+performed_by    maria
+correlation_id  0HNQI...:00000001
+source          api                                   -- api | import | legacy</code></pre>
+<table>
+<tr><th>Índice</th><th>Para quê</th></tr>
+<tr><td><code>ux_stream_version</code> (único) em <code>stream_id + version</code></td><td>impede que duas operações gravem a mesma versão (concorrência)</td></tr>
+<tr><td><code>ix_customer_stream</code> em <code>customer_id + stream_id + version</code></td><td>lê rápido todos os eventos de um cliente</td></tr>
+<tr><td><code>ix_customer_occurred</code> em <code>customer_id + occurred_at</code></td><td>auditoria por período</td></tr>
+</table>
+<p><code>data</code> e <code>row_image</code> são <code>LONGTEXT</code> com <code>CHECK (JSON_VALID(...))</code>: o tipo <code>JSON</code> do MySQL normalizaria os números (decimais viram <code>double</code>), e o evento precisa ser guardado exatamente como foi escrito.</p>
 
   <!-- 5 -->
   <h2 id="escrita">5. O caminho da escrita: incluir, alterar, excluir</h2>
@@ -307,7 +306,7 @@ public void Amend(PaymentDetails newDetails, string? reason)
     }
 }</code></pre>
   <div class="callout"><strong>Quem e quando</strong>
-    O <code>EventSourcedPaymentRepository</code> monta os metadados no momento de gravar: o usuário vem do <code>IRequestContext</code>
+    O <code>MySqlPaymentRepository</code> monta os metadados no momento de gravar: o usuário vem do <code>IRequestContext</code>
     (header <code>X-User-Id</code>) e a hora vem do <code>TimeProvider</code>. Nenhum evento é gravado sem autor e sem data.</div>
 
   <!-- 6 -->
@@ -394,8 +393,9 @@ AddIfChanged(changes, "isDeleted",   from.IsDeleted,            to.IsDeleted);</
     <tr><td>O que o cliente fez em <em>todos</em> os pagamentos?</td><td><code>GET /customers/{id}/payments/audit</code></td><td>linha do tempo cronológica e resumo</td></tr>
     <tr><td>Quais pagamentos ele <em>excluiu</em>?</td><td><code>.../audit?changeType=Deleted</code></td><td>só as exclusões, com o motivo</td></tr>
     <tr><td>O que ele <em>alterou no mês</em>?</td><td><code>.../audit?from=2026-11-01&amp;to=2026-11-30&amp;changeType=Amended</code></td><td>alterações no período</td></tr>
-    <tr><td>Quais estão <em>ativos hoje</em>?</td><td><code>GET /customers/{id}/payments</code></td><td>estado atual, sem os excluídos</td></tr>
-    <tr><td>E os excluídos?</td><td><code>GET /customers/{id}/payments?includeDeleted=true</code></td><td>todos, marcados com <code>isDeleted</code></td></tr>
+    <tr><td>Quais estão <em>ativos hoje</em>?</td><td><code>GET /customers/{id}/payments</code></td><td>a tabela <code>payments</code> (sempre atualizada)</td></tr>
+    <tr><td>E os excluídos?</td><td><code>GET /customers/{id}/payments/deleted</code></td><td>reconstruídos do event store, com quem excluiu, quando e por quê</td></tr>
+    <tr><td>O que foi mexido <em>fora do sistema</em>?</td><td>histórico e auditoria, <code>source = legacy</code></td><td>mudanças feitas direto na tabela, detectadas pela reconciliação</td></tr>
   </table>
 
   <h3>A trilha de auditoria do cliente</h3>
@@ -406,7 +406,8 @@ AddIfChanged(changes, "isDeleted",   from.IsDeleted,            to.IsDeleted);</
     <li>junta todas as entradas numa única linha do tempo, em ordem cronológica;</li>
     <li>aplica os filtros (<code>from</code>, <code>to</code>, <code>changeType</code>) e calcula um resumo.</li>
   </ol>
-<pre><code>"summary": { "paymentsAffected": 2, "registered": 2, "amended": 2, "deleted": 1, "restored": 0 }</code></pre>
+<pre><code>"summary": { "paymentsAffected": 2, "registered": 2, "amended": 2, "deleted": 1, "restored": 0,
+             "imported": 0, "outsideSystem": 1 }</code></pre>
   <div class="callout warn"><strong>Detalhe sutil</strong>
     O filtro de período é aplicado <em>depois</em> de montar o diff. Se uma alteração aconteceu em dezembro, mas o valor
     anterior foi gravado em novembro, o diff continua correto (<code>1500 → 1550</code>), mesmo pedindo só dezembro.
@@ -414,210 +415,172 @@ AddIfChanged(changes, "isDeleted",   from.IsDeleted,            to.IsDeleted);</
 
   <!-- 8 -->
   <h2 id="garantias">8. Garantias que o desenho oferece</h2>
-  <table>
-    <tr><th>Garantia</th><th>Como é obtida</th></tr>
-    <tr><td><strong>Nada se perde</strong></td><td>o event store só recebe inserções; exclusão é um evento (<code>PaymentDeleted</code>)</td></tr>
-    <tr><td><strong>Toda mudança tem autor, data e motivo</strong></td><td>metadados gravados pelo repositório em todo evento; exclusão exige motivo</td></tr>
-    <tr><td><strong>Ninguém sobrescreve a alteração do outro sem saber</strong></td><td>índice único <code>(streamId, version)</code> e <code>expectedVersion</code> opcional (409 Conflict)</td></tr>
-    <tr><td><strong>O histórico não fica poluído</strong></td><td>alteração sem mudança real é rejeitada (422)</td></tr>
-    <tr><td><strong>Histórico antigo sempre carrega</strong></td><td><code>PaymentDetails.FromHistory</code> não revalida; regras novas valem só para operações novas</td></tr>
-    <tr><td><strong>Renomear classes não quebra o banco</strong></td><td>nomes estáveis (<code>payment-amended</code>) no <code>EventTypeRegistry</code></td></tr>
-    <tr><td><strong>O diff é sempre coerente com o estado</strong></td><td>estado e diff saem da mesma fonte: os eventos</td></tr>
-  </table>
+<table>
+<tr><th>Garantia</th><th>Como é obtida</th></tr>
+<tr><td><strong>Nada se perde do histórico</strong></td><td><code>payment_events</code> só recebe <code>INSERT</code>; excluir grava <code>PaymentDeleted</code> com a linha completa antes do <code>DELETE</code></td></tr>
+<tr><td><strong>Tabela e histórico nunca divergem por causa da API</strong></td><td>evento, <code>payments</code> e <code>payment_streams</code> na <strong>mesma transação</strong></td></tr>
+<tr><td><strong>Toda mudança tem autor, data e motivo</strong></td><td>metadados em todo evento; exclusão exige motivo; mudanças do legado ficam marcadas como <code>legacy</code></td></tr>
+<tr><td><strong>Ninguém sobrescreve a alteração do outro sem saber</strong></td><td>versão em <code>payment_streams</code> (<code>UPDATE ... WHERE version = esperada</code>), índice único <code>(stream_id, version)</code> e <code>expectedVersion</code> (409)</td></tr>
+<tr><td><strong>A API nunca sobrescreve o legado sem registrar</strong></td><td>verificação do <code>row_hash</code> antes de cada comando (registra a mudança e devolve 409)</td></tr>
+<tr><td><strong>Restaurar devolve a linha idêntica</strong></td><td><code>row_image</code> com todas as colunas, inclusive as que só o legado usa</td></tr>
+<tr><td><strong>O histórico não fica poluído</strong></td><td>alteração sem mudança real é rejeitada (422)</td></tr>
+<tr><td><strong>Histórico antigo sempre carrega</strong></td><td><code>PaymentDetails.FromHistory</code> não revalida; regras novas valem só para operações novas</td></tr>
+<tr><td><strong>Renomear classes não quebra o banco</strong></td><td>nomes estáveis (<code>payment-amended</code>) no <code>EventTypeRegistry</code></td></tr>
+</table>
 
   <!-- 9 -->
-  <h2 id="mysql">9. Na aplicação real: dados no MySQL, histórico no MongoDB</h2>
-  <div class="callout"><strong>Na aplicação real, o dado de pagamento (estado atual) está no MySQL.</strong>
-    O Event Sourcing, ou seja, o histórico de tudo o que aconteceu, vem de outra base: o <strong>MongoDB</strong>.</div>
-  <p>Nesta POC só existe o MongoDB: o estado atual é <em>calculado</em> a partir dos eventos a cada consulta.
-     Na aplicação real, as telas, os relatórios e as integrações continuam lendo os pagamentos do <strong>MySQL</strong>,
-     como já fazem hoje, e o <strong>MongoDB</strong> passa a responder tudo o que envolve histórico.</p>
-
-  <h3>Quem responde o quê</h3>
-  <table>
-    <tr><th>Pergunta</th><th>Base</th><th>Por quê</th></tr>
-    <tr><td>Quais pagamentos o cliente tem hoje? Qual o valor atual?</td><td><span class="db db-mysql">MySQL</span></td><td>estado atual, consultas e relatórios rápidos</td></tr>
-    <tr><td>Listagens, filtros, somatórios, joins com outras tabelas</td><td><span class="db db-mysql">MySQL</span></td><td>é para isso que o banco relacional existe</td></tr>
-    <tr><td>O que mudou? Quem alterou ou excluiu, quando e por quê?</td><td><span class="db db-mongo">MongoDB</span></td><td>os eventos guardam cada fato, com autor, data e motivo</td></tr>
-    <tr><td>Como estava na v2? O que mudou entre a v1 e a v4?</td><td><span class="db db-mongo">MongoDB</span></td><td>replay dos eventos + <code>PaymentComparer</code></td></tr>
-    <tr><td>Trilha de auditoria do cliente</td><td><span class="db db-mongo">MongoDB</span></td><td>todos os eventos do cliente, em ordem</td></tr>
-  </table>
-  <p>O ponto que define a arquitetura é <strong>como as duas bases ficam em sincronia</strong>. Isso depende de uma pergunta:
-     <strong>quem grava no MySQL hoje?</strong></p>
-
-  <h3>Cenário A (recomendado): o MongoDB é a fonte da verdade e o MySQL é uma projeção</h3>
-  <p>Vale quando <strong>todas</strong> as inclusões, alterações e exclusões de pagamento passam pela API event-sourced.</p>
-  <div class="arch">
-    <div class="arch-node">Comando<small>incluir · alterar · excluir</small></div>
-    <div class="arch-arrow">→</div>
-    <div class="arch-node">API<small>agregado Payment</small></div>
-    <div class="arch-arrow">→</div>
-    <div class="arch-node mongo">MongoDB · events<small>fonte da verdade, append-only</small></div>
-    <div class="arch-arrow">→</div>
-    <div class="arch-node">Projetor<small>Change Stream + checkpoint</small></div>
-    <div class="arch-arrow">→</div>
-    <div class="arch-node mysql">MySQL · payments<small>estado atual (read model)</small></div>
-  </div>
-  <div class="arch-reads">
-    <span><span class="db db-mysql">MySQL</span> telas, listagens, relatórios, integrações</span>
-    <span><span class="db db-mongo">MongoDB</span> histórico, comparação, viagem no tempo, auditoria</span>
-  </div>
-  <ol>
-    <li>O comando grava <strong>somente</strong> o evento no MongoDB, exatamente como a POC já faz.</li>
-    <li>Um <strong>projetor</strong> acompanha os eventos novos (Change Streams do MongoDB) e atualiza a tabela <code>payments</code> no MySQL.</li>
-    <li>O projetor guarda até onde já processou (<strong>checkpoint</strong>). Se cair, retoma do ponto exato.</li>
-    <li>Se o MySQL for corrompido ou o formato da tabela mudar, ele pode ser <strong>reconstruído do zero</strong> reprocessando os eventos.</li>
-  </ol>
-<pre><code>CREATE TABLE payments (
-  payment_id   CHAR(36)      NOT NULL PRIMARY KEY,
-  customer_id  CHAR(36)      NOT NULL,
-  amount       DECIMAL(18,2) NOT NULL,
-  currency     CHAR(3)       NOT NULL,
-  payment_date DATE          NOT NULL,
-  method       VARCHAR(20)   NOT NULL,
-  description  VARCHAR(250)  NULL,
-  is_deleted   TINYINT(1)    NOT NULL DEFAULT 0,
-  version      INT           NOT NULL,     <span class="c">-- último evento aplicado (idempotência)</span>
-  updated_at   DATETIME(3)   NOT NULL,
-  updated_by   VARCHAR(100)  NOT NULL,
-  INDEX ix_payments_customer (customer_id, is_deleted)
-);
-
-CREATE TABLE projection_checkpoints (
-  projection   VARCHAR(100)  NOT NULL PRIMARY KEY,
-  resume_token TEXT          NOT NULL,     <span class="c">-- posição no Change Stream do MongoDB</span>
-  updated_at   DATETIME(3)   NOT NULL
-);</code></pre>
-  <p>A coluna <code>version</code> torna o projetor <strong>idempotente</strong>: reprocessar um evento não causa efeito duplicado.</p>
-<pre><code><span class="c">-- PaymentAmended versão 3: só aplica se a linha estiver exatamente na versão 2</span>
-UPDATE payments
-   SET amount = @amount, payment_date = @paymentDate, method = @method, description = @description,
-       version = 3, updated_at = @occurredAt, updated_by = @performedBy
- WHERE payment_id = @paymentId AND version = 2;
-<span class="c">-- 0 linhas afetadas e version &gt;= 3  → evento já aplicado: ignora</span>
-<span class="c">-- 0 linhas afetadas e version &lt;  2  → faltou um evento: para e alerta</span></code></pre>
-<pre><code><span class="c">// Esqueleto do projetor (camada Infrastructure)</span>
-internal sealed class MySqlPaymentProjection(
-    IMongoCollection&lt;EventDocument&gt; events,
-    IPaymentReadModelWriter mySql,          <span class="c">// UPDATEs/INSERTs acima</span>
-    ICheckpointStore checkpoints) : BackgroundService
-{
-    protected override async Task ExecuteAsync(CancellationToken ct)
-    {
-        var options = new ChangeStreamOptions { ResumeAfter = await checkpoints.GetAsync("payments-mysql", ct) };
-        var onlyInserts = new EmptyPipelineDefinition&lt;ChangeStreamDocument&lt;EventDocument&gt;&gt;()
-            .Match(change =&gt; change.OperationType == ChangeStreamOperationType.Insert);
-
-        using var cursor = await events.WatchAsync(onlyInserts, options, ct);
-        await cursor.ForEachAsync(async change =&gt;
-        {
-            await mySql.ApplyAsync(change.FullDocument, ct);                  <span class="c">// idempotente (coluna version)</span>
-            await checkpoints.SaveAsync("payments-mysql", change.ResumeToken, ct);
-        }, ct);
-    }
-}</code></pre>
-  <div class="callout warn"><strong>Requisito</strong>
-    Change Streams exigem que o MongoDB rode como <em>replica set</em>. Pode ser de um nó só:
-    <code>mongod --replSet rs0</code> + <code>rs.initiate()</code>.</div>
-  <p>Cuidados do cenário A:</p>
-  <ul>
-    <li><strong>Consistência eventual.</strong> Entre gravar o evento e atualizar o MySQL há milissegundos de atraso.
-      Uma tela que acabou de alterar pode ler pelo MongoDB, ou esperar a versão devolvida pelo comando aparecer no MySQL.</li>
-    <li><strong>Regras de negócio nunca validam pelo MySQL.</strong> As decisões são do agregado, que é carregado dos eventos.</li>
-    <li><strong>Excluir no MySQL pode ser físico ou lógico.</strong> Como o histórico está garantido no MongoDB, a linha pode até
-      ser removida do MySQL (<code>DELETE</code>). Só mantenha <code>is_deleted</code> se as telas precisarem mostrar os excluídos.</li>
-  </ul>
-
-  <h3>Cenário B: o MySQL continua sendo a fonte da verdade e o MongoDB recebe o histórico</h3>
-  <p>Vale quando <strong>sistemas legados gravam direto no MySQL</strong> e não dá para fazer tudo passar pela API.
-     Nesse caso não é Event Sourcing "puro". É um <strong>histórico de alterações capturado do MySQL</strong>,
-     mas a leitura (histórico, diff, viagem no tempo, auditoria) funciona igual à da POC.</p>
-  <div class="arch">
-    <div class="arch-node">Aplicação / legado</div>
-    <div class="arch-arrow">→</div>
-    <div class="arch-node mysql">MySQL · payments<small>fonte da verdade</small></div>
-    <div class="arch-arrow">→</div>
-    <div class="arch-node">Outbox ou CDC<small>outbox_events / Debezium</small></div>
-    <div class="arch-arrow">→</div>
-    <div class="arch-node mongo">MongoDB · events<small>histórico</small></div>
-  </div>
-  <table>
-    <tr><th></th><th>Outbox transacional</th><th>CDC (Change Data Capture)</th></tr>
-    <tr><td><strong>Como funciona</strong></td><td>na <strong>mesma transação</strong> do <code>UPDATE payments</code>, grava-se uma linha em <code>outbox_events</code> com o evento; um processo lê a outbox e grava no MongoDB</td><td>uma ferramenta (ex.: <strong>Debezium</strong>) lê o <em>binlog</em> do MySQL e transforma cada <code>INSERT</code>/<code>UPDATE</code>/<code>DELETE</code> em evento</td></tr>
-    <tr><td><strong>Precisa mudar o código que grava?</strong></td><td>sim, onde se grava o pagamento</td><td>não</td></tr>
-    <tr><td><strong>Guarda motivo e intenção?</strong></td><td>sim: o evento é escrito pela aplicação (<code>PaymentAmended</code> + motivo)</td><td>só se existirem colunas como <code>updated_by</code> e <code>change_reason</code>; senão vira "linha alterada"</td></tr>
-    <tr><td><strong>Pega alterações feitas por fora?</strong></td><td>não</td><td><strong>sim</strong>: tudo o que passa pelo binlog</td></tr>
-    <tr><td><strong>Infra extra</strong></td><td>uma tabela + um worker</td><td>Debezium + Kafka ou Debezium Server; binlog em <code>ROW</code></td></tr>
-  </table>
-  <div class="callout"><strong>Recomendação para o cenário B</strong>
-    Use <strong>Outbox</strong> se todo o código que grava pagamentos pode ser ajustado. Use <strong>CDC</strong> se houver gravações
-    que você não controla. Nos dois casos, adicione <code>updated_by</code> e <code>change_reason</code> na tabela; sem isso,
-    o histórico mostra <em>o que</em> mudou, mas não <em>quem</em> nem <em>por quê</em>.</div>
-
-  <h3>O que nunca fazer: gravar nas duas bases na mesma requisição</h3>
-<pre><code>await mySql.UpdatePaymentAsync(payment);   <span class="c">// 1. funcionou</span>
-await mongo.AppendEventAsync(evt);         <span class="c">// 2. caiu a rede → o MySQL mudou e o histórico não sabe</span></code></pre>
-  <div class="callout bad"><strong>Dual write</strong>
-    Não existe transação entre MySQL e MongoDB. Qualquer falha entre as duas linhas (rede, deploy, timeout) deixa as bases
-    divergentes <strong>sem ninguém perceber</strong>, e a auditoria perde justamente o que deveria garantir. Os cenários A e B existem
-    para evitar isso: <strong>sempre uma única gravação "de verdade"</strong>, e a outra base derivada dela de forma confiável e reprocessável.</div>
-
-  <h3>Comparando os cenários</h3>
-  <table>
-    <tr><th></th><th>A: MongoDB é a fonte (projeção no MySQL)</th><th>B: MySQL é a fonte (Outbox/CDC para o MongoDB)</th></tr>
-    <tr><td><strong>Quando usar</strong></td><td>as gravações passam todas pela API</td><td>há legado gravando direto no MySQL</td></tr>
-    <tr><td><strong>Fonte da verdade</strong></td><td>eventos no MongoDB</td><td>tabela no MySQL</td></tr>
-    <tr><td><strong>Histórico completo e confiável</strong></td><td>garantido por construção</td><td>depende de nenhuma gravação escapar da Outbox; com CDC é garantido</td></tr>
-    <tr><td><strong>Motivo e autor de cada mudança</strong></td><td>sempre</td><td>só se as colunas existirem ou a Outbox registrar</td></tr>
-    <tr><td><strong>MySQL pode ser reconstruído do zero</strong></td><td>sim (replay)</td><td>não, ele é o original</td></tr>
-    <tr><td><strong>Complexidade</strong></td><td>projetor + checkpoint</td><td>Outbox (simples) ou Debezium (mais infra)</td></tr>
-  </table>
-
-  <h3>Da POC para o cenário A: o que muda no código</h3>
-  <table>
-    <tr><th>Hoje na POC</th><th>Na aplicação real</th></tr>
-    <tr><td><code>MongoEventStore</code>, comandos, agregado, <code>PaymentComparer</code>, <code>PaymentTimeline</code></td><td><strong>iguais</strong></td></tr>
-    <tr><td><code>/history</code>, <code>/compare</code>, <code>?version=</code>, <code>/audit</code>, <code>/events</code> leem do MongoDB</td><td><strong>iguais</strong></td></tr>
-    <tr><td><code>GetCustomerPaymentsHandler</code> reidrata todos os streams do cliente</td><td>passa a ler a tabela <code>payments</code> do <strong>MySQL</strong> (via <code>IPaymentReadModel</code>)</td></tr>
-    <tr><td><code>GET /payments/{id}</code> (estado atual) reidrata o stream</td><td>pode ler do MySQL; com <code>?version=N</code> continua no MongoDB</td></tr>
-    <tr><td>não existe</td><td><code>MySqlPaymentProjection</code> (BackgroundService) + <code>projection_checkpoints</code></td></tr>
-    <tr><td>MongoDB standalone</td><td>MongoDB em <strong>replica set</strong> (Change Streams)</td></tr>
-  </table>
-  <p>O núcleo do Event Sourcing (eventos, agregado, diff e auditoria) <strong>não muda</strong>. O MySQL entra como uma
-     visão do estado atual, alimentada pelos eventos.</p>
+  <h2 id="mysql">9. Na aplicação real: <code>payments</code> no MySQL, histórico no event store</h2>
+<div class="callout"><p><strong>Restrições da aplicação real</strong> (que definiram o desenho):</p>
+<ul>
+<li>a tabela <strong><code>payments</code> do MySQL é a base principal<strong>: vários processos dependem dela, então a </strong>estrutura não muda</strong></li>
+</ul>
+<p>(nada de coluna de versão) e o <strong>DELETE continua físico</strong>;</p>
+<ul>
+<li>o cliente vê <strong>sempre o dado atual</strong>, e o excluído <strong>some na hora</strong>;</li>
+<li>o histórico precisa ser <strong>Event Sourcing de verdade</strong>, e restaurar um excluído deve usar <strong>só o event store</strong>;</li>
+<li><strong>sem trigger</strong> (dependem de GMUD) e <strong>sem Debezium/Kafka</strong> neste momento;</li>
+<li>processos legados continuam gravando direto na tabela; <strong>alguns segundos</strong> de atraso no histórico são aceitáveis.</li>
+</ul></div>
+<h3 id="adr-001">ADR-001: event store em tabelas novas do mesmo MySQL</h3>
+<p><strong>Decisão.</strong> O event store fica em <strong>tabelas novas no mesmo banco</strong> da tabela <code>payments</code>. Cada comando grava, <strong>numa única transação</strong>, o evento, a mudança na tabela <code>payments</code> (INSERT, UPDATE ou DELETE físico) e a versão do stream.</p>
+<p><strong>Alternativa descartada: event store no MongoDB.</strong> Não existe transação entre MySQL e MongoDB. Restariam duas opções, ambas piores para essas restrições:</p>
+<table>
+<tr><th></th><th>Event store no MySQL (escolhido)</th><th>Event store no MongoDB</th></tr>
+<tr><td><code>payments</code> atualizada</td><td>na mesma transação do evento</td><td>na mesma transação de uma outbox; o evento chega ao Mongo em segundos</td></tr>
+<tr><td>Histórico diverge da tabela por causa da API?</td><td><strong>nunca</strong></td><td>não, se houver outbox + worker; <strong>sim</strong>, se gravar nas duas bases direto ("dual write")</td></tr>
+<tr><td>Peças a mais</td><td>nenhuma</td><td>outbox, worker, reenvio, limpeza da outbox, detecção de divergência</td></tr>
+<tr><td>Restaurar um excluído</td><td>sempre possível (mesmo banco)</td><td>depende de o Mongo estar no ar e em dia</td></tr>
+<tr><td>Event Sourcing "de verdade"</td><td>sim, os eventos são a fonte do histórico</td><td>na prática o MySQL garante tudo e o Mongo vira cópia</td></tr>
+</table>
+<p><strong>Volume.</strong> Uma tabela append-only com índice por <code>(stream_id, version)</code> e por cliente aguenta dezenas de milhões de linhas no MySQL sem esforço. Se crescer muito, há particionamento por data e arquivamento. Se um dia quiserem o MongoDB (analytics, arquivo), ele pode ser <strong>alimentado a partir de <code>payment_events</code></strong> depois, sem mexer no núcleo.</p>
+<p><strong>Consequências.</strong> <code>payments</code> continua idêntica e sempre atualizada; a versão e o controle de concorrência ficam em <code>payment_streams</code>; o que o legado grava direto na tabela precisa ser <strong>capturado</strong> (próximas seções).</p>
+<h3>As tabelas</h3>
+<pre><code>payments          (já existe; estrutura intocada)  estado atual, lido pelos processos de hoje
+payment_streams   (nova)  1 linha por pagamento: versão, status (active/deleted), row_hash
+payment_events    (nova)  append-only: 1 linha por evento, com metadados e imagem da linha
+event_store_settings (nova)  marcadores (ex.: carga inicial concluída)</code></pre>
+<p>O DDL completo está em <code>src/Payments.Infrastructure/MySql/EventStoreSchema.cs</code> (a API cria as tabelas se não existirem).</p>
+<h3>O que cada comando faz, numa transação só</h3>
+<table>
+<tr><th>Comando</th><th><code>payment_events</code></th><th><code>payments</code> (tabela legada)</th><th><code>payment_streams</code></th></tr>
+<tr><td>Incluir</td><td><code>INSERT</code> <code>PaymentRegistered</code></td><td><code>INSERT</code></td><td>cria com versão 1</td></tr>
+<tr><td>Alterar</td><td><code>INSERT</code> <code>PaymentAmended</code></td><td><code>UPDATE</code> só das colunas do domínio</td><td>versão + 1, novo <code>row_hash</code></td></tr>
+<tr><td>Excluir</td><td><code>INSERT</code> <code>PaymentDeleted</code> <strong>com a linha completa</strong></td><td><strong><code>DELETE</code> físico</strong></td><td>versão + 1, <code>status = deleted</code></td></tr>
+<tr><td>Restaurar</td><td><code>INSERT</code> <code>PaymentRestored</code></td><td><strong>recria a linha</strong> a partir da última imagem no event store</td><td>versão + 1, <code>status = active</code></td></tr>
+</table>
+<pre><code>// MySqlPaymentRepository.SaveAsync (resumido)
+await using var tx = await connection.BeginTransactionAsync(ct);
+var stream = await StreamsTable.GetForUpdateAsync(connection, tx, payment.Id, ct);   // trava e confere a versão
+// ...se o legado mexeu na linha depois do carregamento → 409 (nada é gravado)
+await PaymentsTable.DeleteAsync(connection, tx, payment.Id, ct);                     // ex.: excluir
+await MySqlEventStore.AppendAsync(connection, tx, ..., payment.UncommittedEvents, metadata, rowImage, state, ct);
+await tx.CommitAsync(ct);                                                            // tudo ou nada</code></pre>
+<p><strong>Colunas que só o legado conhece</strong> (na POC, <code>cost_center</code>) não existem no domínio, mas sobrevivem: o <code>UPDATE</code> não toca nelas e cada evento guarda a <strong>imagem completa da linha</strong> (<code>row_image</code>), usada para recriá-la no Restore.</p>
+<h3>Quem responde o quê</h3>
+<table>
+<tr><th>Pergunta</th><th>De onde vem</th></tr>
+<tr><td>Quais pagamentos o cliente tem hoje? Qual o valor atual?</td><td>tabela <strong><code>payments</code></strong> (sempre atualizada)</td></tr>
+<tr><td>Quais foram excluídos? Por quem, quando e por quê?</td><td><strong>event store</strong> (<code>/customers/{id}/payments/deleted</code>): a linha não existe mais em <code>payments</code></td></tr>
+<tr><td>O que mudou, quem mudou, como estava na v2, diff entre versões</td><td><strong>event store</strong> (replay + <code>PaymentComparer</code>)</td></tr>
+<tr><td>Trilha de auditoria do cliente, inclusive o que foi feito fora do sistema</td><td><strong>event store</strong></td></tr>
+</table>
+<h3>Processos legados: o que é gravado direto na tabela</h3>
+<p>Se um processo antigo faz <code>UPDATE</code>, <code>DELETE</code> ou <code>INSERT</code> direto em <code>payments</code>, a tabela muda e nenhum evento é gravado. Sem tratar isso, o histórico ficaria incompleto. A POC trata em dois pontos, <strong>sem trigger</strong>:</p>
+<ol>
+<li><strong>Impressão digital.</strong> Toda vez que a API grava, guarda em <code>payment_streams.row_hash</code> um MD5 das colunas do domínio, calculado pelo próprio MySQL.</li>
+<li><strong>Reconciliação periódica</strong> (<code>ReconciliationChangeCapture</code>, a cada 10s na POC). Três <code>SELECT</code>s encontram as divergências:
+<ul>
+<li>linha com hash diferente → <code>PaymentChangedOutsideApi</code> (com os valores encontrados);</li>
+<li>stream ativo sem linha → <code>PaymentDeletedOutsideApi</code>;</li>
+<li>linha sem stream → <code>PaymentRegisteredOutsideApi</code>.</li>
+</ul>
+</li>
+</ol>
+<p>Esses eventos têm <code>source = legacy</code> e <code>performedBy = sistema-legado</code>, e aparecem no histórico e na auditoria marcados como <strong>fora do sistema</strong>.</p>
+<ol>
+<li><strong>Verificação no comando.</strong> Antes de qualquer comando, o repositório compara a linha real com o hash. Se o legado mudou, <strong>registra a mudança primeiro</strong>; quem estava vendo a versão antiga recebe <strong>409</strong> e recarrega. Assim a API <strong>nunca sobrescreve uma alteração do legado sem registrá-la</strong>.</li>
+</ol>
+<p>Exemplo real de um evento capturado do legado (tabela <code>payment_events</code>):</p>
+<pre><code>event_type     payment-changed-outside-api
+version        3
+data           {"paymentId":"0b7e3c10-...","amount":1234.56,"currency":"BRL","paymentDate":"2026-09-05",
+                "method":"BankSlip","description":"Aluguel setembro"}
+row_image      {..., "amount":"1234.56", ..., "cost_center":"CC-100"}
+performed_by   sistema-legado
+source         legacy</code></pre>
+<p><strong>Limites da reconciliação</strong> (aceitos para a POC):</p>
+<ul>
+<li>duas alterações do legado <strong>entre dois ciclos</strong> aparecem como uma só;</li>
+<li>a data registrada é a da <strong>detecção</strong>, não a da alteração;</li>
+<li>não há autor real nem motivo (o banco não sabe quem nem por quê);</li>
+<li>só detecta mudanças nas colunas do domínio (as outras ficam na imagem da linha).</li>
+</ul>
+<p><strong>Carga inicial.</strong> Na primeira execução, cada linha que já existia em <code>payments</code> vira um <code>PaymentImported</code> (<code>IBaselineImporter</code>, também em <code>POST /admin/legacy/import-baseline</code>). É idempotente.</p>
+<h3>A captura do legado é plugável</h3>
+<p><code>ILegacyChangeCapture</code> é o ponto de troca. O formato dos eventos e todo o resto (histórico, diff, auditoria) não mudam.</p>
+<table>
+<tr><th></th><th><strong>Reconciliação</strong> (implementada)</th><th><strong>Google Datastream → Pub/Sub</strong> (produção no Cloud SQL)</th><th><strong>Leitura do binlog</strong> (biblioteca ou própria)</th><th><strong>Debezium Server → RabbitMQ/Pub/Sub</strong></th></tr>
+<tr><td>Infra nova</td><td>nenhuma</td><td>serviço gerenciado do Google</td><td>nenhuma (roda no worker)</td><td>um container Debezium</td></tr>
+<tr><td>Permissão no banco</td><td>só <code>SELECT</code></td><td>replicação</td><td>replicação</td><td>replicação</td></tr>
+<tr><td>Cada alteração do legado, com hora real</td><td>não (agrupa por ciclo)</td><td><strong>sim</strong></td><td><strong>sim</strong></td><td><strong>sim</strong></td></tr>
+<tr><td>Quem acompanha as versões do MySQL</td><td>—</td><td><strong>Google</strong></td><td>vocês</td><td>comunidade Debezium</td></tr>
+<tr><td>Risco principal</td><td>granularidade</td><td>atraso de lote e custo por volume</td><td>manutenção da biblioteca</td><td>operar mais um componente</td></tr>
+</table>
+<p><strong>Google Datastream (recomendado para produção no Cloud SQL).</strong> O Datastream lê o binlog do Cloud SQL sem servidor para vocês manterem e grava as mudanças em arquivos no <strong>Cloud Storage</strong>. Uma notificação de "arquivo novo" vai para o <strong>Pub/Sub</strong>, e um consumidor nosso lê o arquivo e gera os mesmos eventos "fora do sistema", com a <strong>hora real</strong> de cada alteração. A reconciliação continua como rede de segurança (por exemplo, uma vez por dia).</p>
+<div class="callout"><p><strong>A confirmar com a documentação atual do Google antes de adotar:</strong> destinos suportados (hoje BigQuery e Cloud Storage, não Pub/Sub direto), atraso típico (o Datastream escreve em lotes; depende da configuração de rotação de arquivos), custo por volume processado e as flags exigidas no Cloud SQL.</p></div>
+<p><strong>Leitura do binlog com biblioteca (MySqlCdc).</strong> Testamos contra MySQL 8.4 em Docker: capturou INSERT, UPDATE (antes e depois de cada coluna) e DELETE, com GTID e nomes das colunas. Mas a versão atual usa <code>SHOW MASTER STATUS</code>, removido no MySQL 8.4 (contornável começando pelo GTID), e entrega ENUM como número e JSON em binário. É uma biblioteca de um mantenedor só: <strong>por isso não foi adotada</strong>. Uma implementação própria do protocolo de replicação é possível, mas vira um componente crítico para vocês manterem.</p>
+<h3>Checklist para o DBA</h3>
+<p><strong>Para o desenho atual (reconciliação):</strong></p>
+<ul>
+<li>criar as tabelas novas (<code>payment_streams</code>, <code>payment_events</code>, <code>event_store_settings</code>) no banco de <code>payments</code>;</li>
+<li>usuário da aplicação: <code>SELECT, INSERT, UPDATE, DELETE</code> em <code>payments</code> (como hoje), <code>SELECT, INSERT, UPDATE</code> em <code>payment_streams</code> e <code>event_store_settings</code>, e <strong>só <code>SELECT, INSERT</code> em <code>payment_events</code></strong> (append-only também no banco);</li>
+<li><strong>nenhuma</strong> trigger, nenhuma mudança na tabela <code>payments</code>, nenhuma permissão de replicação.</li>
+</ul>
+<p><strong>Só se adotarem captura pelo binlog (Datastream ou outra):</strong></p>
+<ul>
+<li>binlog habilitado (no Cloud SQL, vem com backups automáticos + recuperação point-in-time);</li>
+<li><code>binlog_format = ROW</code> e <code>binlog_row_image = FULL</code> (padrão do MySQL 8; conferir);</li>
+<li>retenção do binlog suficiente para cobrir uma parada do consumidor (o Google recomenda alguns dias; conferir);</li>
+<li>usuário com <code>REPLICATION SLAVE</code>, <code>REPLICATION CLIENT</code> e <code>SELECT</code>;</li>
+<li>conectividade do Datastream com a instância (IP privado ou lista de IPs).</li>
+</ul>
+<h3>O que nunca fazer</h3>
+<pre><code>await mySql.UpdatePaymentAsync(payment);   // 1. funcionou
+await mongo.AppendEventAsync(evt);         // 2. caiu a rede → a tabela mudou e o histórico não sabe</code></pre>
+<p>Gravar em duas bases sem transação comum deixa as duas divergentes <strong>sem ninguém perceber</strong>. Por isso o evento e a tabela ficam no mesmo MySQL, e tudo o que vem de fora (legado) entra no histórico por um caminho reprocessável.</p>
 
   <!-- 10 -->
   <h2 id="limites">10. Limites desta POC e próximos passos</h2>
-  <ul>
-    <li><strong>Desempenho das consultas do cliente.</strong> Listagem e auditoria reconstroem todos os streams do cliente a cada chamada.
-      Isso funciona bem até alguns milhares de eventos por cliente. Acima disso, o caminho é uma <strong>projeção</strong>:
-      para o estado atual, a tabela <code>payments</code> no MySQL (<a href="#mysql">seção 9</a>); para a auditoria, uma coleção
-      <code>payment_changes</code> no MongoDB, atualizada a cada evento.</li>
-    <li><strong>Imutabilidade no banco.</strong> A aplicação nunca altera eventos, mas um usuário com acesso ao Mongo poderia.
-      Em produção, o usuário da aplicação deve ter permissão só de <code>insert</code>/<code>find</code> na coleção <code>events</code>.</li>
-    <li><strong>Identidade.</strong> <code>performedBy</code> vem do header <code>X-User-Id</code>; em produção deve vir do token autenticado.</li>
-    <li><strong>Evolução dos eventos.</strong> Se o formato de um evento mudar, usar <em>upcasting</em> (converter o evento antigo
-      para o formato novo na leitura) em vez de editar documentos gravados.</li>
-    <li><strong>Integração.</strong> Para avisar outros sistemas sobre alterações, publicar eventos via <strong>Outbox</strong>.</li>
-    <li><strong>LGPD.</strong> Se os eventos tiverem dados pessoais, considerar <em>crypto-shredding</em>. O histórico é eterno,
-      então é preciso um jeito de "esquecer" alguém sem apagar eventos.</li>
-  </ul>
+<ul>
+<li><strong>Granularidade do legado.</strong> A reconciliação agrupa alterações do mesmo ciclo e registra a hora da detecção. Para cada alteração com hora real, trocar por Google Datastream (seção 9).</li>
+<li><strong>Auditoria de clientes muito grandes.</strong> A auditoria lê todos os eventos do cliente. Acima de muitos milhares, vale uma projeção de auditoria (tabela <code>payment_changes</code> atualizada a cada evento).</li>
+<li><strong>Imutabilidade no banco.</strong> Em produção, o usuário da aplicação deve ter só <code>SELECT</code>/<code>INSERT</code> em <code>payment_events</code>.</li>
+<li><strong>Identidade.</strong> <code>performedBy</code> vem do header <code>X-User-Id</code>; em produção deve vir do token autenticado.</li>
+<li><strong>Evolução dos eventos.</strong> Se o formato mudar, usar <em>upcasting</em> (a coluna <code>schema_version</code> já existe).</li>
+<li><strong>Integração.</strong> Para avisar outros sistemas (RabbitMQ, Pub/Sub), ler <code>payment_events</code> pela coluna <code>id</code> (posição global) ou usar uma outbox. Fora do escopo desta etapa.</li>
+<li><strong>LGPD.</strong> Se os eventos tiverem dados pessoais, considerar <em>crypto-shredding</em>.</li>
+</ul>
 
   <!-- 10 -->
   <h2 id="codigo">11. Mapa do código</h2>
-  <table>
-    <tr><th>Arquivo</th><th>Papel</th></tr>
-    <tr><td><code>Domain/Abstractions/AggregateRoot.cs</code></td><td>base: versão, eventos pendentes, <code>Raise</code>/<code>Apply</code>/<code>When</code></td></tr>
-    <tr><td><code>Domain/Payments/Payment.cs</code></td><td>agregado: regras, <code>FromHistory</code>, <code>ReplayVersions</code></td></tr>
-    <tr><td><code>Domain/Payments/Events/PaymentEvents.cs</code></td><td>os 4 eventos</td></tr>
-    <tr><td><code>Domain/Payments/PaymentComparer.cs</code></td><td>diff campo a campo</td></tr>
-    <tr><td><code>Application/Payments/History/PaymentTimeline.cs</code></td><td>junta replay, diff e metadados em <code>HistoryEntry</code></td></tr>
-    <tr><td><code>Application/Payments/Queries/*.cs</code></td><td>histórico, comparação, viagem no tempo, auditoria</td></tr>
-    <tr><td><code>Application/Payments/Commands/*.cs</code></td><td>incluir, alterar, excluir, restaurar</td></tr>
-    <tr><td><code>Infrastructure/EventStore/MongoEventStore.cs</code></td><td>append com concorrência otimista e leitura de streams</td></tr>
-    <tr><td><code>Infrastructure/Persistence/EventSourcedPaymentRepository.cs</code></td><td>carrega e salva o agregado, grava os metadados</td></tr>
-  </table>
-  <p style="color:var(--muted);font-size:14px">Todos os caminhos são relativos a <code>src/Payments.*</code>.</p>
+<table>
+<tr><th>Arquivo</th><th>Papel</th></tr>
+<tr><td><code>src/Payments.Domain/Payments/Payment.cs</code></td><td>agregado: regras, fatos externos (<code>Import</code>, <code>RecordChangeFromOutside</code>...), <code>FromHistory</code>, <code>ReplayVersions</code></td></tr>
+<tr><td><code>src/Payments.Domain/Payments/Events/PaymentEvents.cs</code></td><td>os eventos (API e fora do sistema)</td></tr>
+<tr><td><code>src/Payments.Domain/Payments/PaymentComparer.cs</code></td><td>diff campo a campo</td></tr>
+<tr><td><code>src/Payments.Application/Payments/History/PaymentTimeline.cs</code></td><td>junta replay, diff e metadados (inclusive <code>source</code>) em <code>HistoryEntry</code></td></tr>
+<tr><td><code>src/Payments.Application/Payments/Queries/*.cs</code></td><td>estado atual, excluídos, histórico, comparação, viagem no tempo, auditoria</td></tr>
+<tr><td><code>src/Payments.Application/Payments/Commands/*.cs</code></td><td>incluir, alterar, excluir, restaurar</td></tr>
+<tr><td><code>src/Payments.Infrastructure/MySql/EventStoreSchema.cs</code></td><td>DDL das tabelas novas</td></tr>
+<tr><td><code>src/Payments.Infrastructure/EventStore/MySqlEventStore.cs</code></td><td>append com concorrência otimista e leitura de streams</td></tr>
+<tr><td><code>src/Payments.Infrastructure/Payments/MySqlPaymentRepository.cs</code></td><td><strong>evento + tabela <code>payments</code> na mesma transação</strong></td></tr>
+<tr><td><code>src/Payments.Infrastructure/Payments/PaymentsTable.cs</code></td><td>acesso à tabela legada, <code>row_hash</code>, imagem da linha e recriação</td></tr>
+<tr><td><code>src/Payments.Infrastructure/Payments/MySqlPaymentQueries.cs</code></td><td>estado atual lido da tabela <code>payments</code></td></tr>
+<tr><td><code>src/Payments.Infrastructure/Legacy/LegacySynchronizer.cs</code></td><td>compara linha real × event store e registra o que veio de fora</td></tr>
+<tr><td><code>src/Payments.Infrastructure/Legacy/ReconciliationChangeCapture.cs</code></td><td>reconciliação periódica (implementação de <code>ILegacyChangeCapture</code>)</td></tr>
+<tr><td><code>src/Payments.Infrastructure/Legacy/BaselineImporter.cs</code></td><td>carga inicial (<code>PaymentImported</code>)</td></tr>
+<tr><td><code>docker/mysql/init/01-legacy-payments.sql</code></td><td>simula a tabela legada</td></tr>
+</table>
 
   <!-- 11 -->
   <h2 id="glossario">12. Glossário</h2>
@@ -628,16 +591,17 @@ await mongo.AppendEventAsync(evt);         <span class="c">// 2. caiu a rede →
     <tr><td><strong>Agregado</strong></td><td>objeto que aplica as regras de negócio e gera eventos (<code>Payment</code>)</td></tr>
     <tr><td><strong>Reidratar</strong></td><td>reconstruir o estado aplicando os eventos em ordem</td></tr>
     <tr><td><strong>Snapshot</strong></td><td>aqui, a fotografia do estado numa versão (<code>PaymentSnapshot</code>)</td></tr>
-    <tr><td><strong>Event store</strong></td><td>banco append-only de eventos (coleção <code>events</code> no MongoDB)</td></tr>
+    <tr><td><strong>Event store</strong></td><td>banco append-only de eventos (aqui, a tabela <code>payment_events</code> do MySQL)</td></tr>
     <tr><td><strong>Concorrência otimista</strong></td><td>detectar, na gravação, que outra operação mudou o stream desde a leitura</td></tr>
-    <tr><td><strong>Projeção / read model</strong></td><td>visão de leitura derivada dos eventos, otimizada para consulta (na aplicação real, a tabela <code>payments</code> do MySQL)</td></tr>
-    <tr><td><strong>Projetor</strong></td><td>processo que lê os eventos novos e atualiza a projeção</td></tr>
-    <tr><td><strong>Change Stream</strong></td><td>recurso do MongoDB que avisa, em ordem, cada documento inserido; exige replica set</td></tr>
+    <tr><td><strong>Projeção inline</strong></td><td>estado de leitura atualizado na mesma transação do evento (aqui, a tabela <code>payments</code>)</td></tr>
+    <tr><td><strong>Reconciliação</strong></td><td>comparação periódica entre a tabela e o event store para registrar o que mudou por fora</td></tr>
+    <tr><td><strong>Impressão digital (<code>row_hash</code>)</strong></td><td>MD5 das colunas do domínio, usado para detectar mudanças feitas fora da API</td></tr>
+    <tr><td><strong>Datastream</strong></td><td>serviço do Google Cloud que lê o binlog do Cloud SQL e entrega as mudanças em arquivos</td></tr>
     <tr><td><strong>Outbox transacional</strong></td><td>tabela gravada na mesma transação do dado, para publicar eventos sem "dual write"</td></tr>
     <tr><td><strong>CDC</strong></td><td>Change Data Capture: captura das alterações de um banco pelo log dele (no MySQL, o binlog)</td></tr>
   </table>
 
-  <footer>POC Pagamentos · .NET 10 · MongoDB · versão Markdown em <code>docs/event-sourcing.md</code></footer>
+  <footer>POC Pagamentos · .NET 10 · MySQL · versão Markdown em <code>docs/event-sourcing.md</code></footer>
 </main>
 </div>
 </body>

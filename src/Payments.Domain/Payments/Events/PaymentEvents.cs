@@ -28,3 +28,40 @@ public sealed record PaymentAmended(
 public sealed record PaymentDeleted(Guid PaymentId, string Reason) : IDomainEvent;
 
 public sealed record PaymentRestored(Guid PaymentId, string? Reason) : IDomainEvent;
+
+// ---------------------------------------------------------------------------------------------
+// Fatos que aconteceram FORA da API. Não passam pelas regras de negócio: apenas registram,
+// no histórico, algo que já é verdade na tabela payments. Não têm motivo (o banco não sabe o porquê).
+// ---------------------------------------------------------------------------------------------
+
+/// <summary>Carga inicial: o pagamento já existia na tabela payments antes do event store.</summary>
+public sealed record PaymentImported(
+    Guid PaymentId,
+    Guid CustomerId,
+    decimal Amount,
+    string Currency,
+    DateOnly PaymentDate,
+    PaymentMethod Method,
+    string? Description) : IDomainEvent;
+
+/// <summary>Um processo legado incluiu o pagamento direto na tabela payments.</summary>
+public sealed record PaymentRegisteredOutsideApi(
+    Guid PaymentId,
+    Guid CustomerId,
+    decimal Amount,
+    string Currency,
+    DateOnly PaymentDate,
+    PaymentMethod Method,
+    string? Description) : IDomainEvent;
+
+/// <summary>Um processo legado alterou a linha direto na tabela payments. Carrega os valores encontrados.</summary>
+public sealed record PaymentChangedOutsideApi(
+    Guid PaymentId,
+    decimal Amount,
+    string Currency,
+    DateOnly PaymentDate,
+    PaymentMethod Method,
+    string? Description) : IDomainEvent;
+
+/// <summary>Um processo legado apagou a linha direto da tabela payments.</summary>
+public sealed record PaymentDeletedOutsideApi(Guid PaymentId) : IDomainEvent;

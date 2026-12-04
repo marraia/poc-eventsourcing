@@ -1,15 +1,20 @@
+using Payments.Application.Abstractions;
 using Payments.Application.Payments.Commands;
 using Payments.Application.Payments.History;
 using Payments.Application.Payments.Queries;
+using Payments.Infrastructure.Legacy;
 
 namespace Payments.Api.Endpoints;
 
 public static class PaymentEndpoints
 {
-    public static IEndpointRouteBuilder MapPaymentEndpoints(this IEndpointRouteBuilder app)
+    public static IEndpointRouteBuilder MapPaymentEndpoints(this IEndpointRouteBuilder app, bool includeDemoRoutes)
     {
         MapCustomerRoutes(app.MapGroup("/customers/{customerId:guid}").WithTags("Clientes"));
         MapPaymentRoutes(app.MapGroup("/payments/{paymentId:guid}").WithTags("Pagamentos"));
+        MapLegacyRoutes(app.MapGroup("/admin/legacy").WithTags("Legado (tabela payments)"));
+        if (includeDemoRoutes)
+            MapLegacySimulationRoutes(app.MapGroup("/admin/legacy/simulate").WithTags("Demo: simular processo legado"));
         return app;
     }
 
@@ -28,7 +33,12 @@ public static class PaymentEndpoints
         customer.MapGet("/payments", async (
                 Guid customerId, bool? includeDeleted, GetCustomerPaymentsHandler handler, CancellationToken ct) =>
                 Results.Ok(await handler.HandleAsync(customerId, includeDeleted ?? false, ct)))
-            .WithSummary("Lista os pagamentos atuais do cliente (excluídos só com includeDeleted=true)");
+            .WithSummary("Lista os pagamentos atuais do cliente, lidos da tabela payments (excluídos, do event store, só com includeDeleted=true)");
+
+        customer.MapGet("/payments/deleted", async (
+                Guid customerId, GetDeletedPaymentsHandler handler, CancellationToken ct) =>
+                Results.Ok(await handler.HandleAsync(customerId, ct)))
+            .WithSummary("Pagamentos excluídos (apagados da tabela payments), reconstruídos do event store, com quem excluiu e por quê");
 
         customer.MapGet("/payments/audit", async (
                 Guid customerId, DateTimeOffset? from, DateTimeOffset? to, ChangeType? changeType,
@@ -79,4 +89,37 @@ public static class PaymentEndpoints
                 Results.Ok(await handler.HandleAsync(paymentId, ct)))
             .WithSummary("Eventos brutos do stream, como gravados no event store");
     }
+
+    private static void MapLegacyRoutes(RouteGroupBuilder legacy)
+    {
+        legacy.MapPost("/import-baseline", async (IBaselineImporter importer, CancellationToken ct) =>
+                Results.Ok(await importer.ImportAsync(ct)))
+            .WithSummary("Carga inicial: cria o histórico (PaymentImported) das linhas de payments que ainda não têm");
+
+        legacy.MapPost("/reconcile", async (ILegacyChangeCapture capture, CancellationToken ct) =>
+                Results.Ok(await capture.CaptureAsync(ct)))
+            .WithSummary("Executa agora a reconciliação: registra no histórico o que foi alterado direto na tabela payments");
+    }
+
+    /// <summary>SQL direto na tabela payments, sem evento — como um processo legado. Só em Development.</summary>
+    private static void MapLegacySimulationRoutes(RouteGroupBuilder simulate)
+    {
+        simulate.MapPost("/payments/{paymentId:guid}/amount", async (
+                Guid paymentId, SimulateAmountRequest request, LegacyProcessSimulator legacy, CancellationToken ct) =>
+                await legacy.UpdateAmountAsync(paymentId, request.Amount, ct) ? Results.NoContent() : Results.NotFound())
+            .WithSummary("UPDATE payments SET amount = ... direto no banco (sem evento)");
+
+        simulate.MapPost("/payments/{paymentId:guid}/delete", async (
+                Guid paymentId, LegacyProcessSimulator legacy, CancellationToken ct) =>
+                await legacy.DeleteAsync(paymentId, ct) ? Results.NoContent() : Results.NotFound())
+            .WithSummary("DELETE FROM payments ... direto no banco (sem evento)");
+
+        simulate.MapPost("/customers/{customerId:guid}/payments", async (
+                Guid customerId, SimulateInsertRequest request, LegacyProcessSimulator legacy, CancellationToken ct) =>
+                Results.Ok(new { paymentId = await legacy.InsertAsync(customerId, request.Amount, request.Description, ct) }))
+            .WithSummary("INSERT INTO payments ... direto no banco (sem evento)");
+    }
 }
+
+public sealed record SimulateAmountRequest(decimal Amount);
+public sealed record SimulateInsertRequest(decimal Amount, string Description);

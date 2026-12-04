@@ -2,7 +2,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { createPaymentsApi, type PaymentsApi } from '../api/paymentsApi'
 
 export const DEMO_USERS = ['maria', 'joao', 'ana'] as const
-export const DEMO_CUSTOMER_ID = '11111111-1111-1111-1111-111111111111'
+/** Cliente com pagamentos que já existiam na tabela payments (script docker/mysql/init) e viraram PaymentImported. */
+export const DEMO_CUSTOMER_ID = '22222222-2222-2222-2222-222222222222'
 
 interface Session {
   userId: string

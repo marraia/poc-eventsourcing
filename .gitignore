@@ -488,3 +488,4 @@ src/Payments.Web/dist/
 certs/*.crt
 certs/*.pem
 certs/*.cer
+*.tsbuildinfo

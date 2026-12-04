@@ -1,4 +1,4 @@
-import type { ChangeType, PaymentMethod } from '../api/types'
+import type { ChangeType, EventSource, PaymentMethod } from '../api/types'
 
 export const METHOD_LABELS: Record<PaymentMethod, string> = {
   Pix: 'Pix',
@@ -14,6 +14,13 @@ export const CHANGE_LABELS: Record<ChangeType, string> = {
   Amended: 'Alterado',
   Deleted: 'Excluído',
   Restored: 'Restaurado',
+  Imported: 'Importado',
+}
+
+export const SOURCE_LABELS: Record<EventSource, string> = {
+  api: 'pela API',
+  import: 'carga inicial',
+  legacy: 'fora do sistema',
 }
 
 export const FIELD_LABELS: Record<string, string> = {

@@ -4,13 +4,17 @@ using Payments.Domain.Payments.Events;
 
 namespace Payments.Application.Payments.History;
 
-public enum ChangeType { Registered, Amended, Deleted, Restored }
+public enum ChangeType { Registered, Amended, Deleted, Restored, Imported }
 
-/// <summary>Uma linha do histórico: o que mudou, quando, por quem e por quê.</summary>
+/// <summary>
+/// Uma linha do histórico: o que mudou, quando, por quem e por quê.
+/// <c>Source</c> diz a origem: "api", "import" (carga inicial) ou "legacy" (alterado fora do sistema).
+/// </summary>
 public sealed record HistoryEntry(
     Guid PaymentId,
     int Version,
     ChangeType ChangeType,
+    string Source,
     DateTimeOffset OccurredAt,
     string PerformedBy,
     string? Reason,
@@ -55,6 +59,7 @@ public sealed class PaymentTimeline
             Current.PaymentId,
             stored.Version,
             ToChangeType(stored),
+            stored.Metadata.Source,
             stored.Metadata.OccurredAt,
             stored.Metadata.PerformedBy,
             ReasonOf(stored),
@@ -63,10 +68,11 @@ public sealed class PaymentTimeline
 
     private static ChangeType ToChangeType(StoredEvent stored) => stored.Data switch
     {
-        PaymentRegistered => ChangeType.Registered,
-        PaymentAmended => ChangeType.Amended,
-        PaymentDeleted => ChangeType.Deleted,
+        PaymentRegistered or PaymentRegisteredOutsideApi => ChangeType.Registered,
+        PaymentAmended or PaymentChangedOutsideApi => ChangeType.Amended,
+        PaymentDeleted or PaymentDeletedOutsideApi => ChangeType.Deleted,
         PaymentRestored => ChangeType.Restored,
+        PaymentImported => ChangeType.Imported,
         _ => throw new InvalidOperationException($"Evento desconhecido: {stored.EventType}")
     };
 

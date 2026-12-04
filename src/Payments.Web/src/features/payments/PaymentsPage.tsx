@@ -3,6 +3,7 @@ import { useSession } from '../../app/session'
 import { useToast } from '../../app/toasts'
 import { Empty, ErrorBox, Loading } from '../../components/Feedback'
 import { useAsync } from '../../lib/useAsync'
+import { LegacyCustomerActions } from '../legacy/LegacyActions'
 import { runDemoScenario } from './demoScenario'
 import { PaymentDetail } from './PaymentDetail'
 import { PaymentFormDialog } from './PaymentFormDialog'
@@ -59,6 +60,8 @@ export function PaymentsPage({ selectedId, onSelect }: Props) {
         {payments.data && payments.data.length > 0 && (
           <PaymentList payments={payments.data} selectedId={selectedId} onSelect={onSelect} />
         )}
+
+        <LegacyCustomerActions />
 
         <div className="scenario">
           <button className="button ghost small" disabled={scenarioStep !== null} onClick={createScenario}>
