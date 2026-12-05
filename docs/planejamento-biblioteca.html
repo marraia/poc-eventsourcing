@@ -159,6 +159,7 @@
     <li><a href="#s11">11. Riscos e decisões em aberto</a></li>
     <li><a href="#s12">12. ADR-001: Biblioteca Marraia.EventSourcing com dois modos sobre o mesmo núcleo</a></li>
     <li><a href="#s13">13. Decisões tomadas (dez/2026) e o que elas mudam</a></li>
+    <li><a href="#s14">14. Decisões de dez/2026 (2ª rodada): modos, estilos, bancos e Marraia.MySql</a></li>
   </ol>
 </nav>
 <main>
@@ -620,7 +621,21 @@ await personalData.ForgetAsync(subjectId: customerId, ct);   // apaga a chave; l
 <li><strong>Volume esperado</strong> por sistema (eventos por dia, tamanho dos streams): define se o particionamento já nasce ligado.</li>
 <li><strong>Qual o primeiro sistema real</strong> a usar a biblioteca depois da POC (ajuda a priorizar o modo e o banco).</li>
 </ul>
-  <footer>Planejamento · versão Markdown em <code>docs/planejamento-biblioteca.md</code></footer>
+<p>---</p>
+<h2 id="s14">14. Decisões de dez/2026 (2ª rodada): modos, estilos, bancos e Marraia.MySql</h2>
+<p>A biblioteca foi criada em <strong><a href="https://github.com/marraia/marraia-eventsourcing">marraia/marraia-eventsourcing</a></strong> (Fase 0 concluída). O guia de uso dos dois modos e o ADR-0001 de lá passam a ser a referência; esta seção resume o que mudou em relação às seções 1 a 13.</p>
+<table>
+<tr><th>Tema</th><th>Decisão</th></tr>
+<tr><td>Nomes dos modos</td><td><strong>Event Sourcing</strong> (<code>AddEventSourced</code>, eventos são a verdade) e <strong>Histórico de eventos</strong> (<code>AddEventJournal</code>, a tabela existente é a verdade do estado). O segundo não é Event Sourcing estrito, e a documentação diz isso</td></tr>
+<tr><td>Estilos do Histórico de eventos</td><td><strong>B (principal):</strong> o sistema grava a tabela com o próprio repositório e chama <code>RecordAsync(id, evento)</code> na mesma transação; a biblioteca lê a linha e monta estado, cópia e impressão digital. <strong>A:</strong> o repositório da biblioteca grava tabela e evento a partir de um agregado (o que a POC faz)</td></tr>
+<tr><td>Exclusão no estilo B</td><td><code>RecordAsync</code> <strong>antes</strong> do DELETE, para a biblioteca ainda conseguir ler a linha</td></tr>
+<tr><td>Bancos diferentes</td><td><strong>controle de escrita</strong> (<code>es_streams</code>, <code>es_outbox</code>) sempre no banco do estado; <strong>log de eventos</strong> no mesmo banco (mesma transação) ou em outro (outbox, segundos). O código do sistema não muda</td></tr>
+<tr><td>Pacotes</td><td>família separada <code>Marraia.EventSourcing.*</code>; <code>Marraia.MySql</code>/<code>Postgres</code>/<code>MongoDb</code> continuam como estão</td></tr>
+<tr><td>Marraia.MySql</td><td>pacote ponte <code>Marraia.EventSourcing.MarraiaMySql</code> (conexão e transação do <code>IUnitOfWork</code>); provider MySQL funciona com MySqlConnector e MySql.Data; recomendação de uma <code>Marraia.MySql</code> 4.0 com MySqlConnector e sem o modo singleton</td></tr>
+<tr><td>Volume</td><td><code>es_events</code> já nasce com chaves compatíveis com <code>PARTITION BY KEY(stream_id)</code> (testado: particiona depois sem mudar chaves)</td></tr>
+<tr><td>Primeiro consumidor</td><td>a POC, num repositório próprio (<code>poc-eventsourcing-library</code>), sem mexer neste</td></tr>
+</table>
+  <footer>Versão Markdown: <code>planejamento-biblioteca.md</code></footer>
 </main>
 </div>
 </body>

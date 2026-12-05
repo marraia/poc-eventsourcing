@@ -592,3 +592,21 @@ certos, uma tabela de eventos sem particionamento atende dezenas de milhões de 
 
 - **Volume esperado** por sistema (eventos por dia, tamanho dos streams): define se o particionamento já nasce ligado.
 - **Qual o primeiro sistema real** a usar a biblioteca depois da POC (ajuda a priorizar o modo e o banco).
+
+---
+
+## 14. Decisões de dez/2026 (2ª rodada): modos, estilos, bancos e Marraia.MySql
+
+A biblioteca foi criada em **[marraia/marraia-eventsourcing](https://github.com/marraia/marraia-eventsourcing)** (Fase 0 concluída).
+O guia de uso dos dois modos e o ADR-0001 de lá passam a ser a referência; esta seção resume o que mudou em relação às seções 1 a 13.
+
+| Tema | Decisão |
+|---|---|
+| Nomes dos modos | **Event Sourcing** (`AddEventSourced`, eventos são a verdade) e **Histórico de eventos** (`AddEventJournal`, a tabela existente é a verdade do estado). O segundo não é Event Sourcing estrito, e a documentação diz isso |
+| Estilos do Histórico de eventos | **B (principal):** o sistema grava a tabela com o próprio repositório e chama `RecordAsync(id, evento)` na mesma transação; a biblioteca lê a linha e monta estado, cópia e impressão digital. **A:** o repositório da biblioteca grava tabela e evento a partir de um agregado (o que a POC faz) |
+| Exclusão no estilo B | `RecordAsync` **antes** do DELETE, para a biblioteca ainda conseguir ler a linha |
+| Bancos diferentes | **controle de escrita** (`es_streams`, `es_outbox`) sempre no banco do estado; **log de eventos** no mesmo banco (mesma transação) ou em outro (outbox, segundos). O código do sistema não muda |
+| Pacotes | família separada `Marraia.EventSourcing.*`; `Marraia.MySql`/`Postgres`/`MongoDb` continuam como estão |
+| Marraia.MySql | pacote ponte `Marraia.EventSourcing.MarraiaMySql` (conexão e transação do `IUnitOfWork`); provider MySQL funciona com MySqlConnector e MySql.Data; recomendação de uma `Marraia.MySql` 4.0 com MySqlConnector e sem o modo singleton |
+| Volume | `es_events` já nasce com chaves compatíveis com `PARTITION BY KEY(stream_id)` (testado: particiona depois sem mudar chaves) |
+| Primeiro consumidor | a POC, num repositório próprio (`poc-eventsourcing-library`), sem mexer neste |
