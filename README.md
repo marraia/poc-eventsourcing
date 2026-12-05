@@ -71,6 +71,7 @@ Se os containers `api` e `web` estiverem rodando, pare-os antes (`docker compose
 - No modo local, o frontend chama a API pelo proxy do Vite (`/api/*` → `:5097`), sem CORS.
 - UI da API (Scalar): http://localhost:5097/scalar
 - Exemplos de chamadas: [`Payments.http`](Payments.http)
+- **Planejamento da biblioteca `Marraia.EventSourcing`** (genérica, modos "tabela existente" e "do zero"): [`docs/planejamento-biblioteca.md`](docs/planejamento-biblioteca.md) (ou [`.html`](docs/planejamento-biblioteca.html))
 - **Como o Event Sourcing funciona aqui:** [`docs/event-sourcing.md`](docs/event-sourcing.md) (ou abra [`docs/event-sourcing.html`](docs/event-sourcing.html) no navegador)
 - Testes: `dotnet test`
 - Testes de integração (`tests/Payments.IntegrationTests`) sobem um MySQL 8.4 real com Testcontainers: precisam do Docker rodando
