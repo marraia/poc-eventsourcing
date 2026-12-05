@@ -89,7 +89,7 @@ builder.Services.AddEventSourcing(es => es
 | Reconciliação periódica | ligada por padrão | — |
 | Carga inicial (baseline import) | **obrigatória antes do go-live** (startup checa o marcador) | — |
 | Validação da tabela no startup | **sim** | sim, para tabelas `ProjectState` |
-| Chave conhecida pela aplicação (Guid ou natural) | sim na v1 (`AUTO_INCREMENT` na v1.x) | sim |
+| Chave da tabela | GUID com índice único **ou** `AUTO_INCREMENT` (MVP, seção 13.1) | GUID |
 
 **Validações do modo tabela existente no startup** (somente leitura, via `INFORMATION_SCHEMA`):
 - colunas mapeadas existem e têm tipos compatíveis;
@@ -417,7 +417,7 @@ Esforço para **um dev sênior dedicado** (com duas pessoas, cerca de 60% do pra
 | **Fase 0** | repositório, CI, Central Package Management, scripts de schema versionados, JSON congelado, ADR-001 | CI verde com Testcontainers MySQL | 1 semana |
 | **MVP (0.x)** | Abstractions; Core (`[EventType]`, serializer, repositório, metadados, history/diff/audit, **projeções inline**); Relational + **MySQL**; **modo tabela existente completo** (`StateTable`, `row_image`, hash, sincronização, reconciliação, baseline, `Validate`); **modo do zero** com `ProjectState` + inline customizadas; Testing; contrato MySQL; **POC migrada como sample** | o sample roda sem a infraestrutura própria da POC, com os testes passando e os dados existentes lidos via override | 8–10 semanas |
 | **v1.0** | **projeções assíncronas** (daemon, HWM com gaps, checkpoints, rebuild); **PostgreSql** (os dois modos); upcasting; outbox + RabbitMQ (CloudEvents); AspNetCore; lock distribuído e `ChangedSince`; `GenerateScript` para GMUD; PublicApiAnalyzers; documentação por modo; NuGet publicado | contrato verde em MySQL e Postgres; **um segundo sistema real** em produção (idealmente um em cada modo) | +8–10 semanas |
-| **v1.x** | graduação documentada; chave `AUTO_INCREMENT` no modo tabela existente; transação ambiente do EF Core | sob demanda | 2–4 semanas |
+| **v1.x** | graduação documentada; transação ambiente do EF Core; provider Google Cloud KMS | sob demanda | 2–4 semanas |
 | **v2** | **MongoDb** (do zero primeiro); source generators; Google Pub/Sub; capturas via Datastream, Npgsql replication e change streams; crypto-shredding (LGPD); snapshots (se medições pedirem); arquivamento; projeção de auditoria materializada; multi-tenancy | sob demanda | 10–14 semanas |
 
 **Migração da POC para sample (dentro do MVP):**
@@ -444,21 +444,21 @@ Esforço para **um dev sênior dedicado** (com duas pessoas, cerca de 60% do pra
 | Bus factor e feature creep | dono nomeado, ADRs, escopo da seção 1 aplicado com firmeza |
 | Usar a lib onde o Marten é melhor | seguir a regra da seção 3 |
 
-**Decisões em aberto:**
-1. **Propriedade e publicação:** lib pessoal (NuGet.org, MIT) ou da empresa (GitHub Packages, privada)?
-2. **Mongo:** existe consumidor real? Se não, fica na v2.
-3. **Chaves `AUTO_INCREMENT`** nas tabelas existentes-alvo: existem? Na v1 a lib exige chave conhecida pela aplicação.
+**Decisões** (as respondidas estão na seção 13):
+1. ~~**Propriedade e publicação**~~ → decidido: biblioteca pessoal, MIT, NuGet.org (seção 13).
+2. ~~**Mongo**~~ → decidido: haverá consumidores; v2 com data (seção 13).
+3. ~~**Chaves `AUTO_INCREMENT`**~~ → decidido: `AUTO_INCREMENT` ou GUID com índice (seção 13).
 4. **Tabelas do event store:** compartilhadas com `stream_type` (recomendado) ou um par por agregado?
-5. **Schema em produção:** sempre via GMUD com script gerado (recomendado), inclusive tabelas `ProjectState`?
-6. **LGPD:** há dado pessoal no payload dos eventos? Se sim, a chave por titular entra no schema desde o MVP.
+5. ~~**Schema em produção**~~ → decidido: sempre por script gerado (seção 13).
+6. ~~**LGPD**~~ → decidido: alguns eventos terão dados pessoais (seção 13.2).
 7. **Volume esperado no modo do zero:** eventos/s e número de projeções assíncronas (define `GapTimeout` e quando recomendar Marten).
-8. **Dono da biblioteca:** quem mantém e revisa os PRs?
+8. ~~**Dono da biblioteca**~~ → decidido: o autor (seção 13).
 
 ---
 
 ## 12. ADR-001: Biblioteca `Marraia.EventSourcing` com dois modos sobre o mesmo núcleo
 
-- **Status:** proposto.
+- **Status:** aceito (dez/2026), com as decisões da seção 13.
 - **Contexto:** há entidades cujo estado vive em tabelas existentes que não podem mudar de estrutura (DELETE físico, sem
   triggers por GMUD, sem Debezium/Kafka) e que processos legados alteram diretamente; e há entidades novas que podem nascer
   com event sourcing puro. Produção em Google Cloud SQL (MySQL), com RabbitMQ e possivelmente Pub/Sub; sem dependências
@@ -480,3 +480,115 @@ Esforço para **um dev sênior dedicado** (com duas pessoas, cerca de 60% do pra
   - (−) custo de manutenção próprio e bus factor;
   - (−) ordem global e projeções assíncronas passam a ser responsabilidade nossa (suíte de contrato como portão de qualidade);
   - (−) Postgres em sistema novo com projeções assíncronas pesadas continua mais bem atendido pelo Marten (recomendação registrada).
+
+---
+
+## 13. Decisões tomadas (dez/2026) e o que elas mudam
+
+| # | Decisão | Impacto no plano |
+|---|---|---|
+| 1 | **A biblioteca é pessoal** | repositório público, licença **MIT**, publicação no **NuGet.org** com o prefixo `Marraia.*` reservado |
+| 2 | **Haverá sistemas usando Mongo** | o provider Mongo deixa de ser "só com consumidor real": entra na **v2 com data**, primeiro o modo do zero, depois o modo tabela existente (coleção existente) |
+| 3 | **Chaves das tabelas existentes: `AUTO_INCREMENT` ou GUID com índice** | suporte a `AUTO_INCREMENT` sobe da v1.x para o **MVP** (ver 13.1) |
+| 4 | **Tabelas do event store** (não decidido) | segue o padrão recomendado: tabelas compartilhadas com `stream_type` e override por stream; para tipos de volume muito alto, tabelas próprias por stream type (ver 13.3) |
+| 5 | **Schema em produção sempre por script gerado** (GMUD) | `SchemaCreation.Validate` é o padrão em produção; `GenerateScript` sobe da v1 para o **MVP** |
+| 6 | **Eventos podem ter dados pessoais, em alguns casos** | proteção de dados pessoais (crypto-shredding) **projetada no MVP** (schema e atributos) e **implementada na v1** (ver 13.2) |
+| 7 | **Volume ainda indefinido, pode ser grande** | particionamento das tabelas de eventos, arquivamento e Datastream para a captura do legado entram no plano (ver 13.3) |
+| 8 | **Dono:** o próprio autor | ADRs e testes de contrato continuam obrigatórios para reduzir o risco de uma pessoa só |
+
+### 13.1 Chave `AUTO_INCREMENT` no modo tabela existente (MVP)
+
+O problema: com `AUTO_INCREMENT`, a chave só existe **depois** do `INSERT`, mas o evento de criação precisa saber de qual
+stream ele é.
+
+A solução, dentro da mesma transação:
+
+1. o agregado é criado **sem id** (`CreateAsync(factory)`) e gera seus eventos;
+2. a biblioteca faz o `INSERT` na tabela sem a coluna da chave e lê `LAST_INSERT_ID()` (Postgres: `RETURNING`);
+3. a biblioteca atribui o id ao agregado (`AggregateRoot.AssignId`, interno) e grava o stream e os eventos com esse id;
+4. commit. Se qualquer passo falhar, o `INSERT` também é desfeito.
+
+**Regra de modelagem que isso exige:** o **id do stream fica no envelope** do evento (`stream_id`), e os eventos **não
+repetem o id** no payload. Na POC, `PaymentId` aparece dentro dos eventos; na biblioteca isso deixa de ser necessário.
+
+| Tipo de chave | Como o stream é identificado | Observação |
+|---|---|---|
+| GUID com índice único | o próprio GUID, gerado pela aplicação | caminho mais simples; recomendado para tabelas novas |
+| `AUTO_INCREMENT` | o valor gerado no `INSERT`, guardado como texto em `stream_id` | criação em duas etapas dentro da transação (acima) |
+| Mongo | `ObjectId` ou GUID | não existe auto-incremento |
+
+O startup valida que a chave mapeada é PK, `AUTO_INCREMENT` ou índice único.
+
+### 13.2 Dados pessoais (LGPD): crypto-shredding
+
+Eventos são imutáveis, mas o titular pode pedir para ser esquecido. A saída é **criptografar os dados pessoais com uma chave
+por titular** e, para esquecer, **apagar a chave**: os eventos continuam lá, mas os campos pessoais ficam ilegíveis.
+
+```csharp
+[EventType("customer-registered")]
+public sealed record CustomerRegistered(
+    [property: DataSubject] Guid CustomerId,     // de quem são os dados
+    [property: PersonalData] string Name,        // criptografado com a chave do titular
+    [property: PersonalData] string Email,
+    string Segment) : IDomainEvent;              // não pessoal: fica em claro
+
+await personalData.ForgetAsync(subjectId: customerId, ct);   // apaga a chave; leituras mostram "[removido]"
+```
+
+- **Opt-in por campo:** só os campos marcados com `[PersonalData]` são criptografados. Eventos sem dados pessoais não pagam nada.
+- **Tabela nova `es_subject_keys`** (titular, chave criptografada, data de criação, data de esquecimento).
+- **A chave do titular é protegida por uma chave-mestra** fornecida por `IKeyEncryptionProvider`: em dev, uma chave de
+  configuração; em produção, **Google Cloud KMS** (pacote próprio).
+- **`row_image` também:** colunas marcadas como pessoais no mapeamento (`.Column(..., personal: true)`) são criptografadas
+  na imagem da linha guardada no evento.
+- **Fora do alcance da biblioteca:** a própria tabela existente (modo tabela existente). Apagar ou anonimizar o dado
+  nela continua sendo responsabilidade do sistema; o que a biblioteca garante é que **o histórico** também esquece.
+- **Histórico e diff de um titular esquecido:** campos pessoais aparecem como `[removido]`; o resto do histórico continua válido.
+
+Fases: **MVP** traz os atributos, a tabela `es_subject_keys` no schema e o ponto de extensão no serializer (para não precisar
+mudar o formato gravado depois); **v1** traz a criptografia, o `ForgetAsync` e o provider de chave por configuração;
+**v1.x** traz o provider do Google Cloud KMS.
+
+### 13.3 Volume grande
+
+São dois problemas diferentes, com soluções diferentes:
+
+| Problema | Solução |
+|---|---|
+| **A tabela de eventos cresce muito** | particionamento, arquivamento e tabelas por stream type |
+| **A reconciliação do legado fica cara** (lê a tabela existente inteira) | `ChangedSince`, lotes e, para volume grande, **Google Datastream** no lugar da reconciliação |
+
+**O Datastream não resolve o volume do event store:** ele só substitui a reconciliação na captura das alterações que o legado
+faz direto na tabela. Para o crescimento da tabela de eventos, o caminho é o particionamento.
+
+**Particionamento no MySQL tem uma restrição importante:** toda chave única precisa conter a coluna de particionamento.
+Por isso:
+
+- **`PARTITION BY KEY(stream_id)`** (hash) é compatível com a unicidade `(stream_type, stream_id, version)` e com o
+  `FOR UPDATE` por stream. Distribui escrita e leitura, e um stream inteiro fica numa partição só. A unicidade do `event_id`
+  passa a ser por stream (`UNIQUE(stream_id, event_id)`), o que basta para idempotência.
+- **Particionar por data (`occurred_at`) não é recomendado no MySQL:** quebraria a unicidade por stream, que é a principal
+  garantia de concorrência.
+- **Arquivamento** (v2): streams encerrados há mais de N meses são movidos para `es_events_archive` (mesma estrutura); a
+  leitura de histórico consulta as duas tabelas. Resolve retenção e custo sem quebrar garantias.
+- **Tabelas por stream type:** um tipo de altíssimo volume pode ter `es_events_<tipo>` própria (já previsto pelo override).
+- **No Postgres**, particionamento declarativo tem a mesma regra de chaves únicas; a recomendação é a mesma (hash por stream).
+- **Outras medidas para volume:** projeções assíncronas em vez de inline para leituras pesadas, réplica de leitura do Cloud SQL
+  para histórico e auditoria, e snapshots só se o replay de streams longos for medido como gargalo.
+
+`GenerateScript` passa a aceitar `.Partitioned(partitions: 16)` para gerar o DDL particionado. Medir antes: com os índices
+certos, uma tabela de eventos sem particionamento atende dezenas de milhões de linhas.
+
+### 13.4 Roadmap ajustado
+
+| Fase | O que muda |
+|---|---|
+| **MVP** | + chave `AUTO_INCREMENT` no modo tabela existente; + `GenerateScript`; + atributos `[PersonalData]`/`[DataSubject]` e tabela `es_subject_keys` (sem criptografia ainda). Esforço: **9–11 semanas** |
+| **v1** | + crypto-shredding com provider por configuração e `ForgetAsync`; + `.Partitioned()` no script; + `ChangedSince` e lock distribuído (já previstos). Esforço: **+9–11 semanas** |
+| **v1.x** | + provider Google Cloud KMS; graduação documentada; transação ambiente do EF Core |
+| **v2** | **Mongo com data** (do zero primeiro, depois coleção existente); Datastream; arquivamento de streams; demais itens já previstos |
+
+### 13.5 Ainda em aberto
+
+- **Volume esperado** por sistema (eventos por dia, tamanho dos streams): define se o particionamento já nasce ligado.
+- **Qual o primeiro sistema real** a usar a biblioteca depois da POC (ajuda a priorizar o modo e o banco).
